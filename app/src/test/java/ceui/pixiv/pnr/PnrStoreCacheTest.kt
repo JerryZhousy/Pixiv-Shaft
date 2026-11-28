@@ -61,42 +61,44 @@ class PnrStoreCacheTest {
     }
 
     @Test
-    fun `consumed novels track scrolled opened and rated items cleanly`() {
+    fun `consumed novels filter opened and rated items while restoring legacy scrolled entries`() {
         val t0 = System.currentTimeMillis()
         val n1 = sampleNovel(201L)
         val n2 = sampleNovel(202L)
         val n3 = sampleNovel(203L)
 
-        // 翻过标记
-        PnrStore.markScrolledPast(ctx, listOf(n1.id), nowMs = t0)
-        // 点开标记
+        // 模拟老版本留下的「已翻过」记录与旧缓存（重启进程后首次加载）
+        val pnrDir = java.io.File(ctx.filesDir, "pnr").apply { mkdirs() }
+        java.io.File(pnrDir, "scrolled_novels.json").writeText("""{"${n1.id}":$t0}""", Charsets.UTF_8)
+        PnrStore.saveFeedCache(ctx, listOf(n1), nowMs = t0)
+        PnrStore.resetMemoryCacheForTests()
+
+        // 点开标记 / 打分标记
         PnrStore.enqueueClick(ctx, n2)
-        // 打分标记
         PnrStore.enqueueFeedback(ctx, n3, "like")
 
-        // 口味推荐页：已翻过 / 已点开 / 已评价 全过滤
-        assertTrue(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
+        // 加载缓存时自动清理历史 scrolled_novels.json 与旧推荐缓存，使先前被「已翻过」过滤的作品可重抓恢复
+        assertTrue(PnrStore.loadFeedCache(ctx, nowMs = t0 + 1_000L).isEmpty())
+        assertEquals("{}", java.io.File(pnrDir, "scrolled_novels.json").readText(Charsets.UTF_8))
+
+        // 口味推荐页：不再过滤单纯已翻过的 n1，仅过滤已点开 / 已评价
+        assertFalse(PnrStore.shouldFilterInTasteFeed(ctx, n1, nowMs = t0 + 1_000L))
+        assertFalse(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
         assertTrue(PnrStore.isConsumed(ctx, n2.id, nowMs = t0 + 1_000L))
         assertTrue(PnrStore.isConsumed(ctx, n3.id, nowMs = t0 + 1_000L))
         assertFalse(PnrStore.isConsumed(ctx, 299L, nowMs = t0 + 1_000L))
 
-        // 推荐小说页：过滤已点开 / 已评价，但不过滤单纯已翻过的 n1
+        // 常规推荐小说页与口味推荐页口径一致：均过滤已点开 / 已评价
         assertFalse(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n1, nowMs = t0 + 1_000L))
         assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n2, nowMs = t0 + 1_000L))
         assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n3, nowMs = t0 + 1_000L))
 
         // 清空缓存与过滤记录
         PnrStore.clearFeedAndConsumedCache(ctx)
-        assertFalse(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
         assertFalse(PnrStore.isConsumed(ctx, n2.id, nowMs = t0 + 1_000L))
         // 已评价记录（local_marks）保留其已评价属性
         assertTrue(PnrStore.isConsumed(ctx, n3.id, nowMs = t0 + 1_000L))
         assertEquals(0, PnrStore.feedCacheCount(ctx))
-
-        // 超过 30 天自动淘汰过期记录
-        PnrStore.markScrolledPast(ctx, listOf(n1.id), nowMs = t0)
-        assertTrue(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
-        assertFalse(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 31L * 86_400_000L))
     }
 
     @Test

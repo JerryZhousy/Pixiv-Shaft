@@ -4127,7 +4127,7 @@
     <string name="pnr_banner_ready_with_follow_title" translatable="false">个人口味推荐 · 含 %1$d 篇关注新作（共 %2$d 部）</string>
     <string name="pnr_banner_ready_sub" translatable="false">%1$s · 模型 %2$s · 待回传 %3$d 条（点击同步/设置）</string>
     <string name="pnr_banner_cached_ready_sub" translatable="false">%1$s · 模型 %2$s · 本地未读缓存 · 待回传 %3$d 条（下拉抓新作）</string>
-    <string name="pnr_status_feed_cache" translatable="false">未读推荐缓存：%1$d 篇（已过滤已读/翻过/点开 %2$d 篇）</string>
+    <string name="pnr_status_feed_cache" translatable="false">未读推荐缓存：%1$d 篇（已过滤已读/点开/已评 %2$d 篇）</string>
     <string name="pnr_btn_clear_cache" translatable="false">清空未读缓存</string>
     <string name="pnr_clear_cache_done" translatable="false">已清空未读推荐缓存与已看过滤记录</string>
     <string name="pnr_rate_menu_entry" translatable="false">口味打分 (回传推荐器)</string>

@@ -7,12 +7,9 @@ import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
 import ceui.lisa.R
 import ceui.lisa.activities.TemplateActivity
-import ceui.lisa.core.JavaAsync
 import ceui.lisa.databinding.ItemPnrStatusHeaderBinding
 import ceui.lisa.helper.IllustNovelFilter
 import ceui.loxia.Novel
@@ -63,15 +60,11 @@ internal data class PnrScoredEntry(
 
 /**
  * 「口味推荐」小说流：在手机端用电脑同步下来的 `weights.json` 对多通道候选做实时打分、
- * 屏蔽过滤、系列归并与 MMR 多样性重排；尚未点开 / 阅读 / 翻过的作品会自动缓存在本地，
+ * 屏蔽过滤、系列归并与 MMR 多样性重排；尚未点开 / 阅读 / 评价的作品会自动缓存在本地，
  * 下次打开优先继续展示未读推荐，下拉刷新时再与新抓候选合并重排。
  */
 class PnrNovelFeedFragment : NovelFeedFragment() {
 
-    private val scrolledPassedIds = LinkedHashSet<Long>()
-    private var userHasScrolled = false
-    private var maxPassedIndex = 1
-    private var observedGeneration = -1
     private var quietSyncTriggered = false
 
     override val feedViewModel by feedViewModels(autoLoad = false) {
@@ -99,7 +92,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     )
                 }
                 if (remainingNovels.isEmpty()) {
-                    // 缓存里的作品已经全部读完 / 翻过 / 点开，清理空壳让框架自动拉取一批新的
+                    // 缓存里的作品已经全部读完 / 点开 / 评价，清理空壳让框架自动拉取一批新的
                     PnrStore.saveFeedCache(appCtx, emptyList())
                     return null
                 }
@@ -194,64 +187,12 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 feedViewModel.uiState.collect { state ->
-                    if (state.refreshGeneration != observedGeneration) {
-                        if (observedGeneration != -1) {
-                            flushScrolledPassed()
-                        }
-                        observedGeneration = state.refreshGeneration
-                        maxPassedIndex = 1
-                        userHasScrolled = false
-                    }
                     if (state.itemsFromCache && state.refresh is LoadState.Idle && !quietSyncTriggered) {
                         quietSyncTriggered = true
                         launch { PnrSyncManager.syncIfReachable(appCtx) }
                     }
                 }
             }
-        }
-    }
-
-    override fun onListReady(listView: RecyclerView) {
-        super.onListReady(listView)
-        listView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
-                    userHasScrolled = true
-                } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-                    flushScrolledPassed()
-                }
-            }
-
-            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if (!userHasScrolled || dy <= 0) return
-                val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
-                val firstVisible = lm.findFirstVisibleItemPosition()
-                if (firstVisible <= maxPassedIndex) return
-                val list = feedAdapter?.currentList ?: return
-                val end = firstVisible.coerceAtMost(list.size)
-                for (i in maxPassedIndex until end) {
-                    val item = list[i]
-                    if (item is NovelFeedItem) {
-                        scrolledPassedIds.add(item.novel.id)
-                    }
-                }
-                maxPassedIndex = end
-            }
-        })
-    }
-
-    override fun onPause() {
-        flushScrolledPassed()
-        super.onPause()
-    }
-
-    private fun flushScrolledPassed() {
-        if (scrolledPassedIds.isEmpty()) return
-        val appCtx = context?.applicationContext ?: return
-        val batch = scrolledPassedIds.toList()
-        scrolledPassedIds.clear()
-        JavaAsync.appScope.launch(Dispatchers.IO) {
-            PnrStore.markScrolledPast(appCtx, batch)
         }
     }
 

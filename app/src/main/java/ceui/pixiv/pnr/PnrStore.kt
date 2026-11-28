@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * - `pending_ops.json`：离线打分 / 点击阅读 / 屏蔽标签 / 稍后再看的操作队列（幂等回传电脑重训）
  * - `local_marks.json`：本机已打分作品映射（即时隐藏 👎/🚫 或展示当前评价）
  * - `local_blocked_tags.json`：本机新增待同步的屏蔽标签
- * - `feed_cache.json`：已抓取并打分排序、尚未被读过/翻过/点开的口味推荐缓存列表
- * - `consumed_novels.json`：已点开 / 已翻过 / 已读 / 已评价的作品 ID 记录（带时间窗淘汰）
+ * - `feed_cache.json`：已抓取并打分排序、尚未被读过/点开/评价的口味推荐缓存列表
+ * - `consumed_novels.json`：已点开 / 已读 / 已评价的作品 ID 记录（带时间窗淘汰）
  */
 object PnrStore {
 
@@ -60,7 +60,7 @@ object PnrStore {
     private var cachedConsumed: MutableMap<Long, Long>? = null
 
     @Volatile
-    private var cachedScrolledPast: MutableMap<Long, Long>? = null
+    private var legacyScrolledCleared = false
 
     @Volatile
     private var cachedLastClicked: MutableMap<String, Long>? = null
@@ -301,18 +301,6 @@ object PnrStore {
         }
     }
 
-    fun markScrolledPast(
-        context: Context,
-        novelIds: Collection<Long>,
-        nowMs: Long = System.currentTimeMillis(),
-    ) {
-        if (novelIds.isEmpty()) return
-        synchronized(lock) {
-            val map = loadScrolledLocked(context, nowMs)
-            markTimestampMapLocked(context, FILE_SCROLLED_PAST, map, novelIds, nowMs)
-        }
-    }
-
     /** 点开或已评价（不含单纯在列表中翻过）。 */
     fun isOpenedOrRated(
         context: Context,
@@ -323,16 +311,12 @@ object PnrStore {
             loadConsumedLocked(context, nowMs).containsKey(novelId)
     }
 
-    /** 任意已消费状态：已评价 / 已点开 / 已在口味推荐流中翻过。 */
+    /** 已消费状态：已评价 / 已点开（不再包含单纯在列表中翻过）。 */
     fun isConsumed(
         context: Context,
         novelId: Long,
         nowMs: Long = System.currentTimeMillis(),
-    ): Boolean = synchronized(lock) {
-        loadMarksLocked(context).containsKey(novelId) ||
-            loadConsumedLocked(context, nowMs).containsKey(novelId) ||
-            loadScrolledLocked(context, nowMs).containsKey(novelId)
-    }
+    ): Boolean = isOpenedOrRated(context, novelId, nowMs)
 
     /** 常规「推荐小说」流过滤：仅过滤已读 / 已点开 / 已评价（保留本页上次点击的最后一个作品以便标出），不过滤单纯翻过的作品。 */
     fun shouldFilterByReadOrOpenedOrRated(
@@ -348,18 +332,17 @@ object PnrStore {
             ReaderProgressStore.peekReadingPercent(novel.id, novel.text_length) != null
     }
 
-    /** 「口味推荐」流过滤：过滤已读 / 已翻过 / 已点开 / 已评价（保留本页上次点击的最后一个作品以便下次标出）。 */
+    /** 「口味推荐」流过滤：过滤已读 / 已点开 / 已评价（保留本页上次点击的最后一个作品以便下次标出），不再过滤已翻过作品。 */
     fun shouldFilterInTasteFeed(
         context: Context,
         novel: Novel,
         keepLastClickedId: Long? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
-        if (keepLastClickedId != null && novel.id == keepLastClickedId) {
-            return isHiddenByFeedback(context, novel.id)
+        synchronized(lock) {
+            clearLegacyScrolledCacheLocked(context)
         }
-        return isConsumed(context, novel.id, nowMs) ||
-            ReaderProgressStore.peekReadingPercent(novel.id, novel.text_length) != null
+        return shouldFilterByReadOrOpenedOrRated(context, novel, keepLastClickedId, nowMs)
     }
 
     fun setLastClickedNovelId(context: Context, pageKey: String, novelId: Long) {
@@ -388,8 +371,9 @@ object PnrStore {
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
     ): Int = synchronized(lock) {
-        val union = HashSet(loadConsumedLocked(context, nowMs).keys)
-        union.addAll(loadScrolledLocked(context, nowMs).keys)
+        clearLegacyScrolledCacheLocked(context)
+        val union = HashSet<Long>(loadMarksLocked(context).keys)
+        union.addAll(loadConsumedLocked(context, nowMs).keys)
         union.size
     }
 
@@ -413,6 +397,7 @@ object PnrStore {
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
     ): List<Novel> = synchronized(lock) {
+        clearLegacyScrolledCacheLocked(context)
         val f = File(dir(context), FILE_FEED_CACHE)
         if (!f.isFile) return@synchronized emptyList()
         return@synchronized runCatching {
@@ -438,7 +423,7 @@ object PnrStore {
         synchronized(lock) {
             prevMarksInSession.clear()
             cachedConsumed = HashMap()
-            cachedScrolledPast = HashMap()
+            legacyScrolledCleared = true
             saveTimestampMapLocked(context, FILE_CONSUMED, emptyMap())
             saveTimestampMapLocked(context, FILE_SCROLLED_PAST, emptyMap())
             val emptyEnvelope = JSONObject().apply {
@@ -458,7 +443,7 @@ object PnrStore {
             cachedMarks = null
             cachedBlockedTags = null
             cachedConsumed = null
-            cachedScrolledPast = null
+            legacyScrolledCleared = false
             cachedLastClicked = null
         }
     }
@@ -631,18 +616,20 @@ object PnrStore {
         }
     }
 
-    private fun loadScrolledLocked(
-        context: Context,
-        nowMs: Long = System.currentTimeMillis(),
-    ): MutableMap<Long, Long> {
-        cachedScrolledPast?.let { existing ->
-            if (pruneConsumedLocked(existing, nowMs)) {
-                saveTimestampMapLocked(context, FILE_SCROLLED_PAST, existing)
+    private fun clearLegacyScrolledCacheLocked(context: Context) {
+        if (legacyScrolledCleared) return
+        legacyScrolledCleared = true
+        val f = File(dir(context), FILE_SCROLLED_PAST)
+        if (!f.isFile) return
+        val raw = runCatching { f.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+        if (raw.isNotEmpty() && raw != "{}") {
+            saveTimestampMapLocked(context, FILE_SCROLLED_PAST, emptyMap())
+            // 清掉旧推荐缓存，使先前因「已翻过」被剔除的作品能在下次打开时重新拉取恢复
+            val emptyEnvelope = JSONObject().apply {
+                put("savedAt", 0L)
+                put("novels", JSONArray())
             }
-            return existing
-        }
-        return loadTimestampMapLocked(context, FILE_SCROLLED_PAST, nowMs).also {
-            cachedScrolledPast = it
+            atomicWrite(File(dir(context), FILE_FEED_CACHE), emptyEnvelope.toString())
         }
     }
 

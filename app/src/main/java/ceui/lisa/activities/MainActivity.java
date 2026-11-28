@@ -77,6 +77,7 @@ import ceui.pixiv.ui.navigation.BottomBarAutoHide;
 import ceui.pixiv.ui.navigation.DrawerIconCatalog;
 import ceui.pixiv.ui.navigation.HomeShellHost;
 import ceui.pixiv.ui.navigation.TemplateRoute;
+import ceui.pixiv.ui.translate.LocalMangaViewer;
 import ceui.pixiv.witstudio.dialog.WitDialog;
 import ceui.pixiv.witstudio.dialog.WitDialogAction;
 import android.content.res.ColorStateList;
@@ -95,6 +96,7 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         implements ColdStartSplashHost, HomeShellHost, AnalyticsScreen {
 
     public static final String[] ALL_SELECT_WAY = new String[] {"图库选图", "文件管理器选图"};
+    private static final int REQUEST_CODE_LOCAL_MANGA = 10087;
     private long mExitTime;
     private static final long EXIT_WINDOW_MS = 2000;
     private OnBackPressedCallback mainBackCallback;
@@ -1215,6 +1217,8 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
                 new DrawerEntry[] {
                     new DrawerEntry(R.id.nav_manage, R.string.app_settings),
                     new DrawerEntry(R.id.nav_ai_upscale, R.string.string_ai_upscale_standalone),
+                    new DrawerEntry(
+                            R.id.nav_local_manga_translate, R.string.local_manga_translate_entry),
                     new DrawerEntry(R.id.nav_reverse, R.string.search_image_origin),
                     new DrawerEntry(R.id.nav_share, R.string.about_app),
                 });
@@ -1343,6 +1347,8 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         } else if (id == R.id.nav_ai_upscale) {
             intent = new Intent(mContext, TemplateActivity.class);
             intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.AI_UPSCALE.key);
+        } else if (id == R.id.nav_local_manga_translate) {
+            selectLocalMangaImages();
         } else if (id == R.id.nav_reverse) {
             selectPhoto();
         } else if (id == R.id.nav_new_work) {
@@ -1442,6 +1448,17 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.clear();
+    }
+
+    private void selectLocalMangaImages() {
+        try {
+            // MainActivity.onSaveInstanceState 会 outState.clear()，会抹掉 ActivityResultRegistry
+            // 持久化的随机 requestCode 映射；沿用固定常量 requestCode 避免后台重建后丢弃选图结果。
+            startActivityForResult(
+                    LocalMangaViewer.createPickerIntent(this), REQUEST_CODE_LOCAL_MANGA);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Common.showToast(R.string.string_262);
+        }
     }
 
     private void selectPhoto() {
@@ -1567,6 +1584,11 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
             Uri imageUri = new PickVisualMedia().parseResult(resultCode, data);
             if (imageUri != null) {
                 ReverseImage.searchFrom(this, imageUri, ReverseImage.DEFAULT_ENGINE, null);
+            }
+        } else if (requestCode == REQUEST_CODE_LOCAL_MANGA && resultCode == RESULT_OK) {
+            java.util.List<Uri> uris = LocalMangaViewer.parsePickerResult(resultCode, data);
+            if (!uris.isEmpty()) {
+                LocalMangaViewer.open(this, uris);
             }
         }
     }

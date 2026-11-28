@@ -18,3 +18,14 @@
 - 其他 `pixshaft-api` 服务统一部署到 `ssh pixshaft`。
 - 主 API 公网入口为 `https://pixshaft.com`。
 - Media API 公网入口为 `https://api.pixshaft.com`，使用 Tokyo 独立登录会话；图片字节通过 API 返回的 COS 签名地址直传。
+
+## 小说口味推荐系统（PNR：端侧推理 + 本地训练后端）
+
+- **Android 端侧实现**：`app/src/main/java/ceui/pixiv/pnr/`
+  - 推荐流与交互：`PnrNovelFeedFragment.kt`、`PnrFeedbackHelper.kt`、`PnrSettingsFragment.kt`
+  - 打分与标题语义向量：`PnrScorer.kt`、`PnrTitleEmbedder.kt`（端侧 `bge-small-zh-v1.5` int8 ONNX，1:1 对齐后端 `core/title_encoder.py`）
+  - 同步与本地持久化：`PnrSyncClient.kt`、`PnrSyncManager.kt`、`PnrSyncWorker.kt`、`PnrStore.kt`、`PnrPrefs.kt`
+- **Python 训练与同步后端**：位于本仓库根目录下的 `pixiv-novel-recommender/`（独立 `.git` 子仓库，已在 `.gitignore` 中忽略以避免上游合并冲突及泄漏 `config.yaml` / `data/`）。使用工具检索跨端代码时，若工具默认跳过被忽略目录，请显式指定 `pixiv-novel-recommender/` 或关闭 ignore 过滤。
+  - 核心模块：`collect_data.py`、`train.py`、`tune_boost.py`、`server.py`、`core/features.py`、`core/db.py`、`core/title_encoder.py`、`core/model_export.py`
+  - 同步接口与契约：`server.py` 提供 `/api/sync/ping`、`/api/sync/weights`、`/api/sync/title-encoder/*`、`/api/sync/push`；修改权重导出格式或标题向量契约时必须同步核对 `core/model_export.py` / `core/title_encoder.py` 与 Android 侧 `PnrScorer.kt` / `PnrTitleEmbedder.kt` / `PnrSyncClient.kt`。
+  - 后端运维与开发技能：见 `pixiv-novel-recommender/.agents/skills/`（`pixiv-daily`、`pixiv-dev`、`pixiv-tuning`、`pixiv-auth`）。

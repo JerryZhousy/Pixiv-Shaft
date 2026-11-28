@@ -19,3 +19,5 @@ ncnn.zip
 .claude/scheduled_tasks.lock
 /keystore.jks
 /keystore.properties
+/pixiv-novel-recommender/
+/.agents/skills/pixiv-*/

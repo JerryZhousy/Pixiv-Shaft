@@ -38,6 +38,18 @@ data class PnrTitleEncoderSpec(
     val vocabSize: Long,
 )
 
+data class PnrSeriesSeed(
+    val id: Long,
+    val title: String,
+    val pos: Int = 0,
+    val total: Int = 0,
+)
+
+data class PnrSourcesSpec(
+    val subscribeTags: List<String> = emptyList(),
+    val topSeries: List<PnrSeriesSeed> = emptyList(),
+)
+
 data class PnrTower(
     val intercept: Double,
     val tags: Map<String, Pair<Double, Double>>,
@@ -121,6 +133,7 @@ class PnrWeights(
     val taste: PnrTower?,
     val single: PnrTower?,
     val titleEncoder: PnrTitleEncoderSpec? = null,
+    val sources: PnrSourcesSpec = PnrSourcesSpec(),
 ) {
     private val blockedTagSet: Set<String> = rules.blockedTags.toSet()
 
@@ -225,7 +238,19 @@ class PnrWeights(
         return true
     }
 
-    private fun isContentTag(tag: String): Boolean {
+    fun effectiveSubscribeTags(maxTags: Int = 20): List<String> {
+        val explicit = sources.subscribeTags.filter { isContentTag(it) }.distinct()
+        if (explicit.isNotEmpty()) return explicit.take(maxTags)
+        return rules.boostMap.entries
+            .asSequence()
+            .filter { it.value >= 1.3 && isContentTag(it.key) }
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(maxTags)
+            .toList()
+    }
+
+    fun isContentTag(tag: String): Boolean {
         val t = tag.trim()
         if (t.isEmpty()) return false
         if (USERS_BADGE_RE.containsMatchIn(t)) return false
@@ -634,6 +659,27 @@ class PnrWeights(
                     vocabSize = te.optLong("vocab_size", 0L),
                 )
             }
+            val sources = root.optJSONObject("sources")?.let { srcObj ->
+                val subTags = jsonArrayToList(srcObj.optJSONArray("subscribe_tags"))
+                val seriesArr = srcObj.optJSONArray("top_series")
+                val topSeries = ArrayList<PnrSeriesSeed>(seriesArr?.length() ?: 0)
+                if (seriesArr != null) {
+                    for (i in 0 until seriesArr.length()) {
+                        val item = seriesArr.optJSONObject(i) ?: continue
+                        val sid = item.optLong("id", 0L)
+                        if (sid <= 0L) continue
+                        topSeries.add(
+                            PnrSeriesSeed(
+                                id = sid,
+                                title = item.optString("title", ""),
+                                pos = item.optInt("pos", 0),
+                                total = item.optInt("total", 0),
+                            )
+                        )
+                    }
+                }
+                PnrSourcesSpec(subscribeTags = subTags, topSeries = topSeries)
+            } ?: PnrSourcesSpec()
 
             return PnrWeights(
                 schema = schema,
@@ -651,6 +697,7 @@ class PnrWeights(
                 taste = taste,
                 single = single,
                 titleEncoder = titleEncoder,
+                sources = sources,
             )
         }
 

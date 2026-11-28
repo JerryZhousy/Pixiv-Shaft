@@ -4146,5 +4146,6 @@
     <string name="pnr_undo_feedback" translatable="false">撤回</string>
     <string name="pnr_collapsed_verdict_fmt" translatable="false">已评：%1$s</string>
     <string name="pnr_undo_done" translatable="false">已撤回评价</string>
+    <string name="pnr_source_all" translatable="false">全部</string>
     <string name="last_clicked_marker" translatable="false">📍 上次点击</string>
 </resources>

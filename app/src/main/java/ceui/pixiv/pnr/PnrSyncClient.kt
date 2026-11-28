@@ -27,6 +27,12 @@ data class PnrPushResult(
     val doneIds: Set<String>,
 )
 
+data class PnrRemoteCandidate(
+    val novel: ceui.loxia.Novel,
+    val source: String,
+    val score: Double? = null,
+)
+
 class PnrHttpException(
     val code: Int,
     message: String,
@@ -169,6 +175,59 @@ object PnrSyncClient {
                 applied = obj.optInt("applied", 0),
                 doneIds = done,
             )
+        }
+    }
+
+    fun fetchCandidates(
+        baseUrl: String,
+        password: String,
+        excludeIds: Collection<Long> = emptyList(),
+        limit: Int = 250,
+        perSource: Int = 60,
+    ): List<PnrRemoteCandidate> {
+        val exArr = JSONArray()
+        for (id in excludeIds.asSequence().filter { it > 0L }.take(3000)) {
+            exArr.put(id)
+        }
+        val payload = JSONObject().apply {
+            put("limit", limit)
+            put("per_source", perSource)
+            put("exclude_ids", exArr)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/sync/candidates")
+            .header("X-PNR-Password", password)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (resp.code == 404) {
+                // 兼容尚未升级 /api/sync/candidates 的旧版 server.py
+                return emptyList()
+            }
+            if (!resp.isSuccessful) {
+                throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
+            }
+            val obj = JSONObject(body)
+            val arr = obj.optJSONArray("items") ?: return emptyList()
+            val gson = com.google.gson.Gson()
+            val out = ArrayList<PnrRemoteCandidate>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val novelObj = item.optJSONObject("novel") ?: continue
+                val novel = runCatching {
+                    gson.fromJson(novelObj.toString(), ceui.loxia.Novel::class.java)
+                }.getOrNull() ?: continue
+                if (novel.id <= 0L) continue
+                val src = PnrSources.normalize(item.optString("source", PnrSources.RECOMMENDED))
+                val score = if (item.has("score") && !item.isNull("score")) {
+                    item.optDouble("score")
+                } else {
+                    null
+                }
+                out.add(PnrRemoteCandidate(novel = novel, source = src, score = score))
+            }
+            return out
         }
     }
 

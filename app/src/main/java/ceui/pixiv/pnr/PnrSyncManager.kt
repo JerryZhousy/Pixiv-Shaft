@@ -13,6 +13,7 @@ data class PnrSyncSummary(
     val weightsRevision: String,
     val pendingRemaining: Int,
     val titleEncoderUpdated: Boolean = false,
+    val candidatesFetched: Int = 0,
 )
 
 /**
@@ -114,10 +115,43 @@ object PnrSyncManager {
             }
         }
 
+        var candidatesFetched = 0
+        runCatching {
+            val excludeIds = PnrStore.readCandidateExcludeIds(appCtx)
+            val remoteCands = PnrSyncClient.fetchCandidates(
+                ping.baseUrl,
+                config.password,
+                excludeIds = excludeIds,
+            )
+            if (remoteCands.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val entries = remoteCands.mapNotNull { rc ->
+                    if (PnrStore.isHiddenByFeedback(appCtx, rc.novel.id) ||
+                        PnrStore.isOpenedOrRated(appCtx, rc.novel.id, now)
+                    ) {
+                        null
+                    } else {
+                        PnrCandidateEntry(
+                            novel = rc.novel,
+                            source = rc.source,
+                            fetchedAtMs = now,
+                            isFollowing = rc.source == PnrSources.FOLLOW,
+                        )
+                    }
+                }
+                if (entries.isNotEmpty()) {
+                    candidatesFetched = PnrStore.mergeCandidates(appCtx, entries, nowMs = now)
+                }
+            }
+        }.onFailure { e ->
+            Timber.tag("PNR").d("Remote candidates sync skipped: %s", e.message)
+        }
+
         val remaining = PnrStore.pendingCount(appCtx)
         val msg = buildString {
             append(if (weightsUpdated) "已更新权重" else "权重已是最新")
             if (titleEncoderUpdated) append(" · 已更新标题模型")
+            if (candidatesFetched > 0) append(" · 新增候选 $candidatesFetched 部")
             if (totalApplied > 0) append(" · 回传 $totalApplied 条")
             if (remaining > 0) append(" · 待回传 $remaining 条")
         }
@@ -130,6 +164,7 @@ object PnrSyncManager {
             weightsRevision = activeRevision,
             pendingRemaining = remaining,
             titleEncoderUpdated = titleEncoderUpdated,
+            candidatesFetched = candidatesFetched,
         )
     }
 

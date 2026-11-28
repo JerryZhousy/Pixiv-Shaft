@@ -229,4 +229,145 @@ class PnrStoreCacheTest {
         assertEquals(1, PnrStore.pendingCount(ctx))
         assertEquals("like", PnrStore.readPendingOps(ctx).first().optString("verdict"))
     }
+
+    @Test
+    fun `candidate pool merges priority source preserves covers and respects 14 day ttl`() {
+        val gson = com.google.gson.Gson()
+        val richNovel = gson.fromJson(
+            """
+            {
+              "id": 701,
+              "title": "富元数据小说",
+              "total_bookmarks": 120,
+              "total_view": 800,
+              "is_bookmarked": false,
+              "image_urls": {"large": "https://i.pximg.net/novel-cover-701.jpg"},
+              "user": {
+                "id": 11,
+                "name": "作者甲",
+                "is_followed": true,
+                "profile_image_urls": {"medium": "https://i.pximg.net/user-11.jpg"}
+              }
+            }
+            """.trimIndent(),
+            ceui.loxia.Novel::class.java,
+        )
+        val minimalSeriesNovel = gson.fromJson(
+            """
+            {
+              "id": 701,
+              "title": "富元数据小说",
+              "total_bookmarks": 950,
+              "total_view": 2400,
+              "is_bookmarked": false,
+              "user": {"id": 11, "name": "作者甲"}
+            }
+            """.trimIndent(),
+            ceui.loxia.Novel::class.java,
+        )
+
+        val t0 = 1_700_000_000_000L
+        PnrStore.saveCandidatePool(
+            ctx,
+            listOf(
+                PnrCandidateEntry(
+                    novel = richNovel,
+                    source = PnrSources.RECOMMENDED,
+                    fetchedAtMs = t0,
+                    isFollowing = false,
+                )
+            ),
+            nowMs = t0,
+        )
+
+        val updatedExistingCount = PnrStore.mergeCandidates(
+            ctx,
+            listOf(
+                PnrCandidateEntry(
+                    novel = minimalSeriesNovel,
+                    source = PnrSources.SERIES,
+                    fetchedAtMs = t0 + 60_000L,
+                    isFollowing = false,
+                ),
+                PnrCandidateEntry(
+                    novel = sampleNovel(702L),
+                    source = PnrSources.PEER,
+                    fetchedAtMs = t0 + 60_000L,
+                    isFollowing = false,
+                ),
+            ),
+            nowMs = t0 + 60_000L,
+        )
+        // mergeCandidates 返回「新增」进池的 ID 数量：701 更新不计新增，702 计 1
+        assertEquals(1, updatedExistingCount)
+        val excludeIds = PnrStore.readCandidateExcludeIds(ctx, nowMs = t0 + 60_000L)
+        assertTrue(701L in excludeIds)
+        assertTrue(702L in excludeIds)
+
+        PnrStore.resetMemoryCacheForTests()
+        val reloaded = PnrStore.loadCandidatePool(ctx, nowMs = t0 + 60_000L)
+        assertEquals(2, reloaded.size)
+        val item = reloaded.first { it.novel.id == 701L }
+        assertEquals(PnrSources.SERIES, item.source)
+        assertEquals(950, item.novel.total_bookmarks)
+        assertEquals(2400, item.novel.total_view)
+        assertEquals("https://i.pximg.net/novel-cover-701.jpg", item.novel.image_urls?.large)
+        assertEquals("https://i.pximg.net/user-11.jpg", item.novel.user?.profile_image_urls?.medium)
+        assertEquals(true, item.novel.user?.is_followed)
+
+        // 超过 14 天 TTL 后候选池应自动过期清空
+        val expired = PnrStore.loadCandidatePool(ctx, nowMs = t0 + 15L * 86_400_000L)
+        assertTrue(expired.isEmpty())
+    }
+
+    @Test
+    fun `source attribution auto resolves for click and feedback while keeping explicit bookmark source`() {
+        PnrStore.recordNovelSources(
+            ctx,
+            mapOf(
+                801L to PnrSources.PEER,
+                802L to PnrSources.SERIES,
+            ),
+        )
+        PnrStore.resetMemoryCacheForTests()
+        assertEquals(PnrSources.PEER, PnrStore.getNovelSource(ctx, 801L))
+        assertEquals(PnrSources.SERIES, PnrStore.getNovelSource(ctx, 802L))
+
+        val nPeer = sampleNovel(801L)
+        val nSeries = sampleNovel(802L)
+
+        PnrStore.enqueueClick(ctx, nPeer)
+        PnrStore.enqueueFeedback(ctx, nSeries, "like")
+        PnrStore.enqueueFeedback(ctx, nSeries, "like", source = "bookmark")
+
+        val ops = PnrStore.readPendingOps(ctx)
+        assertEquals(3, ops.size)
+        assertEquals("click", ops[0].optString("kind"))
+        assertEquals(PnrSources.PEER, ops[0].optString("source"))
+        assertEquals("feedback", ops[1].optString("kind"))
+        assertEquals(PnrSources.SERIES, ops[1].optString("source"))
+        assertEquals("bookmark", ops[2].optString("source"))
+    }
+
+    @Test
+    fun `source state round trip persists cooldowns cursor and followed users`() {
+        val state = PnrSourceState(
+            lastPeersFetchAt = 1234L,
+            cachedPeerIds = listOf(101L, 202L, 303L),
+            peerFetchedAt = mapOf(101L to 2000L),
+            authorFetchedAt = mapOf(55L to 3000L),
+            seriesFetchedAt = mapOf(9001L to 4000L),
+            lastWatchlistFetchAt = 4500L,
+            watchlistSeriesIds = listOf(9001L, 9002L),
+            tagFetchedAt = mapOf("原神" to 5000L),
+            tagCursor = 3,
+            followedUsersSyncedAt = 6000L,
+            followedUserIds = setOf(77L, 88L),
+        )
+        PnrStore.saveSourceState(ctx, state)
+        PnrStore.resetMemoryCacheForTests()
+
+        val loaded = PnrStore.loadSourceState(ctx)
+        assertEquals(state, loaded)
+    }
 }

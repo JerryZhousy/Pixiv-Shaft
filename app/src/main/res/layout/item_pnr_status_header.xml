@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:orientation="vertical"
     android:paddingHorizontal="16dp"
     android:paddingTop="10dp"
-    android:paddingBottom="6dp">
+    android:paddingBottom="4dp">
 
     <LinearLayout
         android:id="@+id/pnr_banner_card"
@@ -26,7 +27,7 @@
             android:layout_height="wrap_content"
             android:textColor="@color/v3_text_1"
             android:textSize="14sp"
-            tools:text="个人口味推荐 · 模型已就绪" />
+            tools:text="个人口味推荐 · 已精选 100 部" />
 
         <TextView
             android:id="@+id/pnr_banner_subtitle"
@@ -34,8 +35,27 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:lineSpacingMultiplier="1.25"
-            android:textColor="@color/v3_text_3"
+            android:textColor="@color/v3_text_2"
             android:textSize="12sp"
-            tools:text="AUC 0.789 · 待回传 2 条 · 点击设置或立即同步" />
+            tools:text="AUC 0.804 · 待回传 2 条 · 点击设置或立即同步" />
     </LinearLayout>
-</FrameLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/pnr_source_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:clipToPadding="false"
+        android:overScrollMode="never"
+        android:scrollbars="none"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <LinearLayout
+            android:id="@+id/pnr_source_chips"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+</LinearLayout>

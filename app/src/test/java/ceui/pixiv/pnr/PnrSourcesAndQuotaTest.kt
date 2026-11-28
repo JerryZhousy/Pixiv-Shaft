@@ -1,0 +1,178 @@
+package ceui.pixiv.pnr
+
+import ceui.loxia.Novel
+import com.google.gson.Gson
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PnrSourcesAndQuotaTest {
+
+    private data class ScoredStub(
+        val id: Long,
+        val source: String,
+        val author: String,
+        val score: Double,
+        val isExplore: Boolean = false,
+    )
+
+    @Test
+    fun `weights parses sources seeds and prefers explicit subscribe tags over boost fallback`() {
+        val json = """
+            {
+              "schema": 1,
+              "mode": "two_tower",
+              "stats": {},
+              "rules": {
+                "only_chinese": true,
+                "boost_map": {
+                  "冷门回退标签": 1.6,
+                  "低权重标签": 1.1
+                }
+              },
+              "sources": {
+                "subscribe_tags": ["原神", "星穹铁道", "原神"],
+                "top_series": [
+                  {"id": 9001, "title": "提瓦特长篇", "pos": 4, "total": 12},
+                  {"id": 9002, "title": "短篇合集", "pos": 2, "total": 0}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val weights = PnrWeights.fromJson(json)
+        assertEquals(listOf("原神", "星穹铁道", "原神"), weights.sources.subscribeTags)
+        assertEquals(2, weights.sources.topSeries.size)
+        assertEquals(9001L, weights.sources.topSeries[0].id)
+        assertEquals("提瓦特长篇", weights.sources.topSeries[0].title)
+        assertEquals(4, weights.sources.topSeries[0].pos)
+        assertEquals(12, weights.sources.topSeries[0].total)
+
+        assertEquals(listOf("原神", "星穹铁道"), weights.effectiveSubscribeTags(maxTags = 10))
+    }
+
+    @Test
+    fun `weights falls back to strong boost tags when legacy json omits sources`() {
+        val legacyJson = """
+            {
+              "schema": 1,
+              "mode": "logistic",
+              "stats": {},
+              "rules": {
+                "boost_map": {
+                  "高权重A": 2.1,
+                  "临界B": 1.3,
+                  "普通C": 1.25
+                }
+              }
+            }
+        """.trimIndent()
+
+        val weights = PnrWeights.fromJson(legacyJson)
+        assertTrue(weights.sources.subscribeTags.isEmpty())
+        assertTrue(weights.sources.topSeries.isEmpty())
+
+        val fallbackTags = weights.effectiveSubscribeTags(maxTags = 5)
+        assertEquals(listOf("高权重A", "临界B"), fallbackTags)
+    }
+
+    @Test
+    fun `applySourceQuota protects floors without breaking other quota sources`() {
+        val pool = mutableListOf<ScoredStub>()
+        for (i in 1..6) {
+            pool.add(ScoredStub(id = i.toLong(), source = PnrSources.RECOMMENDED, author = "rec$i", score = 1.0 - i * 0.01))
+        }
+        // 新作仅有 1 部高分，另一部需要由配额从较低分位置捞上来（作者同名，测第二轮放宽）
+        pool.add(ScoredStub(id = 101L, source = PnrSources.SERIES, author = "same", score = 0.72))
+        pool.add(ScoredStub(id = 102L, source = PnrSources.SERIES, author = "same", score = 0.70))
+        pool.add(ScoredStub(id = 201L, source = PnrSources.NEW, author = "new1", score = 0.995))
+        pool.add(ScoredStub(id = 202L, source = PnrSources.NEW, author = "new2", score = 0.65))
+
+        val sortedPool = pool.sortedByDescending { it.score }
+        val initialTop7 = sortedPool.take(7)
+        // initialTop7 = [201(NEW,0.995), 1..6(REC,0.99..0.94)] -> SERIES=0, NEW=1
+
+        val quotas = mapOf(
+            PnrSources.SERIES to 2,
+            PnrSources.NEW to 1,
+        )
+        val reranked = PnrSources.applySourceQuota(
+            poolSortedDesc = sortedPool,
+            selected = initialTop7,
+            quotas = quotas,
+            maxPerAuthor = 1,
+            idOf = { it.id },
+            sourceOf = { it.source },
+            authorOf = { it.author },
+            scoreOf = { it.score },
+        )
+
+        assertEquals(7, reranked.size)
+        assertEquals(2, reranked.count { it.source == PnrSources.SERIES })
+        assertEquals(1, reranked.count { it.source == PnrSources.NEW })
+        assertTrue(reranked.any { it.id == 101L })
+        assertTrue(reranked.any { it.id == 102L })
+        // 最高分 NEW(201) 受配额保护不能被踢掉
+        assertTrue(reranked.any { it.id == 201L })
+        // 被替换的是最低分无保底的 RECOMMENDED(5, 6)
+        assertFalse(reranked.any { it.id == 5L })
+        assertFalse(reranked.any { it.id == 6L })
+    }
+
+    @Test
+    fun `pickExplorationItems selects from 30 to 70 percentile excluding shown`() {
+        val pool = (1L..20L).map { idx ->
+            ScoredStub(id = idx, source = PnrSources.RECOMMENDED, author = "a$idx", score = 1.0 - idx * 0.01)
+        }
+        val shown = pool.take(5)
+        // ceil(20*0.3)=6 .. ceil(20*0.7)=14
+        val explore = PnrSources.pickExplorationItems(
+            poolSortedDesc = pool,
+            selected = shown,
+            slots = 4,
+            idOf = { it.id },
+        )
+        assertEquals(listOf(6L, 7L, 8L, 9L), explore.map { it.id })
+    }
+
+    @Test
+    fun `mergePreferredNovel preserves rich images and raises priority source`() {
+        val gson = Gson()
+        val appNovel = gson.fromJson(
+            """
+            {
+              "id": 500,
+              "title": "测试作品",
+              "total_bookmarks": 50,
+              "image_urls": {"large": "https://i.pximg.net/cover-500.jpg"},
+              "user": {"id": 99, "name": "作者", "is_followed": false}
+            }
+            """.trimIndent(),
+            Novel::class.java,
+        )
+        val pcNovel = gson.fromJson(
+            """
+            {
+              "id": 500,
+              "title": "测试作品",
+              "total_bookmarks": 180,
+              "total_view": 600,
+              "user": {"id": 99, "name": "作者", "is_followed": true}
+            }
+            """.trimIndent(),
+            Novel::class.java,
+        )
+
+        val merged = PnrSources.mergePreferredNovel(appNovel, pcNovel)
+        assertEquals("https://i.pximg.net/cover-500.jpg", merged.image_urls?.large)
+        assertEquals(180, merged.total_bookmarks)
+        assertEquals(600, merged.total_view)
+        assertEquals(true, merged.user?.is_followed)
+
+        assertEquals(PnrSources.SERIES, PnrSources.pickPrimarySource(PnrSources.RECOMMENDED, PnrSources.SERIES))
+        assertEquals(PnrSources.FOLLOW, PnrSources.pickPrimarySource(PnrSources.FOLLOW, PnrSources.NEW))
+        assertEquals("同好收藏", PnrSources.badgeLabel(PnrSources.PEER))
+        assertEquals("系列续章", PnrSources.badgeLabel(PnrSources.SERIES))
+    }
+}

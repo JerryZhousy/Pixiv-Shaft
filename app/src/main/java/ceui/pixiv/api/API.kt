@@ -352,7 +352,9 @@ interface API {
 
     // 最新小说（feeds 版，替代旧 RxJava getNewNovels）：全站最新投稿的小说。
     @GET("/v1/novel/new")
-    suspend fun getNewNovels(): NovelResponse
+    suspend fun getNewNovels(
+        @Query("max_novel_id") max_novel_id: Long? = null,
+    ): NovelResponse
 
     // 对齐 pixiv iOS app 8.6.5 实际调用——
     //   - 不再带 ?filter=for_ios（app-os: ios header 已经表态；image_urls 实测一致）

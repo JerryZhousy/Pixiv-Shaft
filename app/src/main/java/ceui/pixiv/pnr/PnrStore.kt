@@ -31,11 +31,15 @@ object PnrStore {
     private const val FILE_MARKS = "local_marks.json"
     private const val FILE_BLOCKED = "local_blocked_tags.json"
     private const val FILE_FEED_CACHE = "feed_cache.json"
+    private const val FILE_CANDIDATE_POOL = "candidate_pool.json"
+    private const val FILE_SOURCE_STATE = "source_state.json"
+    private const val FILE_NOVEL_SOURCES = "novel_sources.json"
     private const val FILE_CONSUMED = "consumed_novels.json"
     private const val FILE_SCROLLED_PAST = "scrolled_novels.json"
     private const val FILE_LAST_CLICKED = "last_clicked_by_page.json"
     private const val MAX_QUEUED_OPS = 2000
-    private const val MAX_CACHED_FEED = 200
+    private const val MAX_CACHED_FEED = 600
+    private const val MAX_NOVEL_SOURCES = 4000
     private const val MAX_CONSUMED_IDS = 3000
     private const val MAX_LAST_CLICKED_PAGES = 100
     private const val FEED_CACHE_MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L
@@ -64,6 +68,9 @@ object PnrStore {
 
     @Volatile
     private var cachedLastClicked: MutableMap<String, Long>? = null
+
+    @Volatile
+    private var cachedNovelSources: MutableMap<Long, String>? = null
 
     private val prevMarksInSession = HashMap<Long, String?>()
 
@@ -161,13 +168,14 @@ object PnrStore {
             saveMarksLocked(context, marks)
             markConsumedLocked(context, listOf(novel.id), now)
 
+            val resolvedSource = resolveSourceLocked(context, novel.id, source)
             val op = JSONObject().apply {
                 put("id", newOpId("fb"))
                 put("kind", "feedback")
                 put("novel_id", novel.id)
                 put("verdict", verdict)
                 put("ts", now)
-                put("source", source)
+                put("source", resolvedSource)
                 put("novel", novelToSyncJson(novel))
             }
             appendOpLocked(context, op)
@@ -235,18 +243,19 @@ object PnrStore {
     fun enqueueClick(
         context: Context,
         novel: Novel,
-        source: String = "recommended_recent",
+        source: String = PnrSources.RECOMMENDED,
     ) {
         val now = System.currentTimeMillis()
-        val op = JSONObject().apply {
-            put("id", newOpId("clk"))
-            put("kind", "click")
-            put("novel_id", novel.id)
-            put("ts", now)
-            put("source", source)
-            put("novel", novelToSyncJson(novel))
-        }
         synchronized(lock) {
+            val resolvedSource = resolveSourceLocked(context, novel.id, source)
+            val op = JSONObject().apply {
+                put("id", newOpId("clk"))
+                put("kind", "click")
+                put("novel_id", novel.id)
+                put("ts", now)
+                put("source", resolvedSource)
+                put("novel", novelToSyncJson(novel))
+            }
             markConsumedLocked(context, listOf(novel.id), now)
             appendOpLocked(context, op)
         }
@@ -382,42 +391,237 @@ object PnrStore {
         novels: List<Novel>,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        val trimmed = novels.take(MAX_CACHED_FEED)
-        val arrJson = runCatching { feedGson.toJson(trimmed) }.getOrNull() ?: return
-        val envelope = JSONObject().apply {
-            put("savedAt", nowMs)
-            put("novels", JSONArray(arrJson))
+        val entries = synchronized(lock) {
+            val srcMap = loadNovelSourcesLocked(context)
+            novels.mapNotNull { n ->
+                if (n.id <= 0L) return@mapNotNull null
+                val src = srcMap[n.id] ?: PnrSources.RECOMMENDED
+                val following = n.user?.is_followed == true
+                PnrCandidateEntry(novel = n, source = src, fetchedAtMs = nowMs, isFollowing = following)
+            }
         }
-        synchronized(lock) {
-            atomicWrite(File(dir(context), FILE_FEED_CACHE), envelope.toString())
-        }
+        saveCandidatePool(context, entries, nowMs)
     }
 
     fun loadFeedCache(
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
-    ): List<Novel> = synchronized(lock) {
+    ): List<Novel> = loadCandidatePool(context, nowMs).map { it.novel }
+
+    fun feedCacheCount(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int = loadCandidatePool(context, nowMs).size
+
+    fun saveCandidatePool(
+        context: Context,
+        entries: List<PnrCandidateEntry>,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val deduped = LinkedHashMap<Long, PnrCandidateEntry>(entries.size)
+        for (entry in entries) {
+            val n = entry.novel
+            if (n.id <= 0L) continue
+            val ts = if (entry.fetchedAtMs > 0L) entry.fetchedAtMs else nowMs
+            if (nowMs - ts > FEED_CACHE_MAX_AGE_MS) continue
+            val normSrc = PnrSources.normalize(entry.source)
+            val prev = deduped[n.id]
+            if (prev == null) {
+                deduped[n.id] = entry.copy(source = normSrc, fetchedAtMs = ts)
+            } else {
+                deduped[n.id] = PnrCandidateEntry(
+                    novel = PnrSources.mergePreferredNovel(prev.novel, n),
+                    source = PnrSources.pickPrimarySource(prev.source, normSrc),
+                    fetchedAtMs = maxOf(prev.fetchedAtMs, ts),
+                    isFollowing = prev.isFollowing || entry.isFollowing,
+                )
+            }
+        }
+        val trimmed = deduped.values.take(MAX_CACHED_FEED)
+        val novelsJson = runCatching { feedGson.toJson(trimmed.map { it.novel }) }.getOrNull() ?: return
+        val novelsArr = runCatching { JSONArray(novelsJson) }.getOrNull() ?: return
+        val itemsArr = JSONArray()
+        for (i in trimmed.indices) {
+            val entry = trimmed[i]
+            val novelObj = novelsArr.optJSONObject(i) ?: continue
+            itemsArr.put(
+                JSONObject().apply {
+                    put("source", entry.source)
+                    put("fetchedAt", entry.fetchedAtMs)
+                    put("isFollowing", entry.isFollowing)
+                    put("novel", novelObj)
+                }
+            )
+        }
+        val envelope = JSONObject().apply {
+            put("savedAt", nowMs)
+            put("items", itemsArr)
+        }
+        synchronized(lock) {
+            recordNovelSourcesLocked(
+                context,
+                trimmed.associate { it.novel.id to it.source },
+            )
+            atomicWrite(File(dir(context), FILE_CANDIDATE_POOL), envelope.toString())
+        }
+    }
+
+    fun loadCandidatePool(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<PnrCandidateEntry> = synchronized(lock) {
         clearLegacyScrolledCacheLocked(context)
+        val poolFile = File(dir(context), FILE_CANDIDATE_POOL)
+        if (poolFile.isFile) {
+            return@synchronized runCatching {
+                val obj = JSONObject(poolFile.readText(Charsets.UTF_8))
+                val savedAt = obj.optLong("savedAt", 0L)
+                if (savedAt <= 0L || nowMs - savedAt > FEED_CACHE_MAX_AGE_MS) {
+                    return@runCatching emptyList()
+                }
+                val arr = obj.optJSONArray("items") ?: return@runCatching emptyList()
+                val out = ArrayList<PnrCandidateEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val novelObj = item.optJSONObject("novel") ?: continue
+                    val novel = feedGson.fromJson(novelObj.toString(), Novel::class.java) ?: continue
+                    if (novel.id <= 0L) continue
+                    val fetchedAt = item.optLong("fetchedAt", savedAt).takeIf { it > 0L } ?: savedAt
+                    if (nowMs - fetchedAt > FEED_CACHE_MAX_AGE_MS) continue
+                    out.add(
+                        PnrCandidateEntry(
+                            novel = novel,
+                            source = PnrSources.normalize(item.optString("source", PnrSources.RECOMMENDED)),
+                            fetchedAtMs = fetchedAt,
+                            isFollowing = item.optBoolean("isFollowing", novel.user?.is_followed == true),
+                        )
+                    )
+                }
+                out
+            }.onFailure {
+                Timber.w(it, "PNR load candidate pool failed")
+            }.getOrElse { emptyList() }
+        }
+        return@synchronized loadLegacyFeedCacheLocked(context, nowMs)
+    }
+
+    private fun loadLegacyFeedCacheLocked(context: Context, nowMs: Long): List<PnrCandidateEntry> {
         val f = File(dir(context), FILE_FEED_CACHE)
-        if (!f.isFile) return@synchronized emptyList()
-        return@synchronized runCatching {
+        if (!f.isFile) return emptyList()
+        return runCatching {
             val obj = JSONObject(f.readText(Charsets.UTF_8))
             val savedAt = obj.optLong("savedAt", 0L)
             if (savedAt <= 0L || nowMs - savedAt > FEED_CACHE_MAX_AGE_MS) {
                 return@runCatching emptyList()
             }
             val arr = obj.optJSONArray("novels") ?: return@runCatching emptyList()
-            val decoded = feedGson.fromJson(arr.toString(), Array<Novel>::class.java)
-            decoded?.filter { it.id > 0L }.orEmpty()
+            val decoded = feedGson.fromJson(arr.toString(), Array<Novel>::class.java).orEmpty()
+            val srcMap = loadNovelSourcesLocked(context)
+            decoded.filter { it.id > 0L }.map { n ->
+                PnrCandidateEntry(
+                    novel = n,
+                    source = srcMap[n.id] ?: PnrSources.RECOMMENDED,
+                    fetchedAtMs = savedAt,
+                    isFollowing = n.user?.is_followed == true,
+                )
+            }
         }.onFailure {
-            Timber.w(it, "PNR load feed cache failed")
+            Timber.w(it, "PNR load legacy feed cache failed")
         }.getOrElse { emptyList() }
     }
 
-    fun feedCacheCount(
+    /** 将新拉取或同步到的候选合并进持久候选池（去重、提权并淘汰已消费条目），返回新增条数。 */
+    fun mergeCandidates(
+        context: Context,
+        incoming: List<PnrCandidateEntry>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        if (incoming.isEmpty()) return 0
+        val existing = loadCandidatePool(context, nowMs)
+        val existingIds = existing.mapTo(HashSet(existing.size)) { it.novel.id }
+        val filteredIncoming = ArrayList<PnrCandidateEntry>(incoming.size)
+        var newlyAdded = 0
+        for (entry in incoming) {
+            val id = entry.novel.id
+            if (id <= 0L) continue
+            if (isHiddenByFeedback(context, id) || isOpenedOrRated(context, id, nowMs)) continue
+            filteredIncoming.add(entry)
+            if (id !in existingIds) {
+                newlyAdded++
+            }
+        }
+        if (filteredIncoming.isEmpty()) return 0
+        // 新候选放在前面优先保留，老的未读候选紧随其后一起去重合并
+        saveCandidatePool(context, filteredIncoming + existing, nowMs)
+        return newlyAdded
+    }
+
+    fun readCandidateExcludeIds(
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
-    ): Int = loadFeedCache(context, nowMs).size
+    ): Set<Long> {
+        val poolIds = loadCandidatePool(context, nowMs).map { it.novel.id }
+        return synchronized(lock) {
+            val out = HashSet<Long>(poolIds.size + 64)
+            out.addAll(poolIds)
+            out.addAll(loadMarksLocked(context).keys)
+            out.addAll(loadConsumedLocked(context, nowMs).keys)
+            out
+        }
+    }
+
+    fun recordNovelSources(context: Context, entries: Map<Long, String>) {
+        if (entries.isEmpty()) return
+        synchronized(lock) {
+            recordNovelSourcesLocked(context, entries)
+        }
+    }
+
+    fun getNovelSource(context: Context, novelId: Long): String? = synchronized(lock) {
+        loadNovelSourcesLocked(context)[novelId]
+    }
+
+    fun loadSourceState(context: Context): PnrSourceState = synchronized(lock) {
+        val f = File(dir(context), FILE_SOURCE_STATE)
+        if (!f.isFile) return@synchronized PnrSourceState()
+        return@synchronized runCatching {
+            val obj = JSONObject(f.readText(Charsets.UTF_8))
+            PnrSourceState(
+                lastPeersFetchAt = obj.optLong("lastPeersFetchAt", 0L),
+                cachedPeerIds = jsonArrayToLongList(obj.optJSONArray("cachedPeerIds")),
+                peerFetchedAt = jsonObjToLongLongMap(obj.optJSONObject("peerFetchedAt")),
+                authorFetchedAt = jsonObjToLongLongMap(obj.optJSONObject("authorFetchedAt")),
+                seriesFetchedAt = jsonObjToLongLongMap(obj.optJSONObject("seriesFetchedAt")),
+                lastWatchlistFetchAt = obj.optLong("lastWatchlistFetchAt", 0L),
+                watchlistSeriesIds = jsonArrayToLongList(obj.optJSONArray("watchlistSeriesIds")),
+                tagFetchedAt = jsonObjToStringLongMap(obj.optJSONObject("tagFetchedAt")),
+                tagCursor = obj.optInt("tagCursor", 0),
+                followedUsersSyncedAt = obj.optLong("followedUsersSyncedAt", 0L),
+                followedUserIds = jsonArrayToLongList(obj.optJSONArray("followedUserIds")).toSet(),
+            )
+        }.onFailure {
+            Timber.w(it, "PNR load source state failed")
+        }.getOrElse { PnrSourceState() }
+    }
+
+    fun saveSourceState(context: Context, state: PnrSourceState) {
+        val obj = JSONObject().apply {
+            put("lastPeersFetchAt", state.lastPeersFetchAt)
+            put("cachedPeerIds", JSONArray(state.cachedPeerIds))
+            put("peerFetchedAt", longMapToJson(state.peerFetchedAt))
+            put("authorFetchedAt", longMapToJson(state.authorFetchedAt))
+            put("seriesFetchedAt", longMapToJson(state.seriesFetchedAt))
+            put("lastWatchlistFetchAt", state.lastWatchlistFetchAt)
+            put("watchlistSeriesIds", JSONArray(state.watchlistSeriesIds))
+            put("tagFetchedAt", stringLongMapToJson(state.tagFetchedAt))
+            put("tagCursor", state.tagCursor)
+            put("followedUsersSyncedAt", state.followedUsersSyncedAt)
+            put("followedUserIds", JSONArray(state.followedUserIds.toList()))
+        }
+        synchronized(lock) {
+            atomicWrite(File(dir(context), FILE_SOURCE_STATE), obj.toString())
+        }
+    }
 
     fun clearFeedAndConsumedCache(context: Context) {
         synchronized(lock) {
@@ -431,6 +635,12 @@ object PnrStore {
                 put("novels", JSONArray())
             }
             atomicWrite(File(dir(context), FILE_FEED_CACHE), emptyEnvelope.toString())
+            val emptyPool = JSONObject().apply {
+                put("savedAt", 0L)
+                put("items", JSONArray())
+            }
+            atomicWrite(File(dir(context), FILE_CANDIDATE_POOL), emptyPool.toString())
+            atomicWrite(File(dir(context), FILE_SOURCE_STATE), "{}")
         }
     }
 
@@ -445,6 +655,7 @@ object PnrStore {
             cachedConsumed = null
             legacyScrolledCleared = false
             cachedLastClicked = null
+            cachedNovelSources = null
         }
     }
 
@@ -624,12 +835,17 @@ object PnrStore {
         val raw = runCatching { f.readText(Charsets.UTF_8).trim() }.getOrDefault("")
         if (raw.isNotEmpty() && raw != "{}") {
             saveTimestampMapLocked(context, FILE_SCROLLED_PAST, emptyMap())
-            // 清掉旧推荐缓存，使先前因「已翻过」被剔除的作品能在下次打开时重新拉取恢复
+            // 清掉旧推荐缓存与候选池，使先前因「已翻过」被剔除的作品能在下次打开时重新拉取恢复
             val emptyEnvelope = JSONObject().apply {
                 put("savedAt", 0L)
                 put("novels", JSONArray())
             }
             atomicWrite(File(dir(context), FILE_FEED_CACHE), emptyEnvelope.toString())
+            val emptyPool = JSONObject().apply {
+                put("savedAt", 0L)
+                put("items", JSONArray())
+            }
+            atomicWrite(File(dir(context), FILE_CANDIDATE_POOL), emptyPool.toString())
         }
     }
 
@@ -723,5 +939,109 @@ object PnrStore {
         val obj = JSONObject()
         for ((k, v) in map) obj.put(k, v)
         atomicWrite(File(dir(context), FILE_LAST_CLICKED), obj.toString())
+    }
+
+    private fun resolveSourceLocked(context: Context, novelId: Long, requested: String): String {
+        val clean = requested.trim()
+        if (clean.isNotEmpty() && clean != PnrSources.RECOMMENDED) {
+            return clean
+        }
+        return loadNovelSourcesLocked(context)[novelId] ?: PnrSources.RECOMMENDED
+    }
+
+    private fun loadNovelSourcesLocked(context: Context): MutableMap<Long, String> {
+        cachedNovelSources?.let { return it }
+        val map = LinkedHashMap<Long, String>()
+        val f = File(dir(context), FILE_NOVEL_SOURCES)
+        if (f.isFile) {
+            runCatching {
+                val obj = JSONObject(f.readText(Charsets.UTF_8))
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val id = k.toLongOrNull() ?: continue
+                    val src = obj.optString(k).trim()
+                    if (id > 0L && src.isNotEmpty()) {
+                        map[id] = PnrSources.normalize(src)
+                    }
+                }
+            }.onFailure {
+                Timber.w(it, "PNR load novel sources failed")
+            }
+        }
+        cachedNovelSources = map
+        return map
+    }
+
+    private fun recordNovelSourcesLocked(context: Context, entries: Map<Long, String>) {
+        if (entries.isEmpty()) return
+        val map = loadNovelSourcesLocked(context)
+        var changed = false
+        for ((id, rawSrc) in entries) {
+            if (id <= 0L) continue
+            val src = PnrSources.normalize(rawSrc)
+            val prev = map[id]
+            val merged = if (prev == null) src else PnrSources.pickPrimarySource(prev, src)
+            if (prev != merged) {
+                map.remove(id)
+                map[id] = merged
+                changed = true
+            }
+        }
+        if (!changed) return
+        while (map.size > MAX_NOVEL_SOURCES) {
+            val oldest = map.keys.firstOrNull() ?: break
+            map.remove(oldest)
+        }
+        val obj = JSONObject()
+        for ((k, v) in map) obj.put(k.toString(), v)
+        atomicWrite(File(dir(context), FILE_NOVEL_SOURCES), obj.toString())
+    }
+
+    private fun jsonArrayToLongList(arr: JSONArray?): List<Long> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Long>(arr.length())
+        for (i in 0 until arr.length()) {
+            val v = arr.optLong(i, 0L)
+            if (v > 0L) out.add(v)
+        }
+        return out
+    }
+
+    private fun jsonObjToLongLongMap(obj: JSONObject?): MutableMap<Long, Long> {
+        val out = HashMap<Long, Long>()
+        if (obj == null) return out
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val id = k.toLongOrNull() ?: continue
+            val v = obj.optLong(k, 0L)
+            if (id > 0L && v > 0L) out[id] = v
+        }
+        return out
+    }
+
+    private fun jsonObjToStringLongMap(obj: JSONObject?): MutableMap<String, Long> {
+        val out = HashMap<String, Long>()
+        if (obj == null) return out
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optLong(k, 0L)
+            if (k.isNotBlank() && v > 0L) out[k] = v
+        }
+        return out
+    }
+
+    private fun longMapToJson(map: Map<Long, Long>): JSONObject = JSONObject().apply {
+        for ((k, v) in map) {
+            if (k > 0L && v > 0L) put(k.toString(), v)
+        }
+    }
+
+    private fun stringLongMapToJson(map: Map<String, Long>): JSONObject = JSONObject().apply {
+        for ((k, v) in map) {
+            if (k.isNotBlank() && v > 0L) put(k, v)
+        }
     }
 }

@@ -165,7 +165,7 @@ public class FragmentSearch extends BaseFragment<FragmentSearchBinding> {
             //PixivOperate.insertSearchHistory(trimmedKeyword, SearchTypeUtil.SEARCH_TYPE_DB_KEYWORD);
             Intent intent = new Intent(mContext, SearchActivity.class);
             intent.putExtra(Params.KEY_WORD, trimmedKeyword);
-            intent.putExtra(Params.INDEX, 0);
+            intent.putExtra(Params.INDEX, 1);
             startActivity(intent);
         } else if (searchType == 1) {
             if (Common.isNumeric(trimmedKeyword)) {
@@ -224,7 +224,7 @@ public class FragmentSearch extends BaseFragment<FragmentSearchBinding> {
                 //PixivOperate.insertSearchHistory(trimmedKeyword, SearchTypeUtil.SEARCH_TYPE_DB_KEYWORD);
                 Intent intent = new Intent(mContext, SearchActivity.class);
                 intent.putExtra(Params.KEY_WORD, trimmedKeyword);
-                intent.putExtra(Params.INDEX, 0);
+                intent.putExtra(Params.INDEX, 1);
                 startActivity(intent);
             }
         }
@@ -241,7 +241,7 @@ public class FragmentSearch extends BaseFragment<FragmentSearchBinding> {
                 String tag = hints.get(position).getTag();
                 Intent intent = new Intent(mContext, SearchActivity.class);
                 intent.putExtra(Params.KEY_WORD, tag);
-                intent.putExtra(Params.INDEX, 0);
+                intent.putExtra(Params.INDEX, 1);
                 startActivity(intent);
             });
             adapter.setOnItemLongClickListener((v, position, viewType) -> {
@@ -301,10 +301,10 @@ public class FragmentSearch extends BaseFragment<FragmentSearchBinding> {
             hintViewModel.hideHints();
             Intent intent = new Intent(mContext, SearchActivity.class);
             intent.putExtra(Params.KEY_WORD, item.getName());
-            intent.putExtra(Params.INDEX, 0);
+            intent.putExtra(Params.INDEX, 1);
             startActivity(intent);
         });
-        LegacyApiCalls.getHotTags(this, Params.TYPE_ILLUST, response -> {
+        LegacyApiCalls.getHotTags(this, Params.TYPE_NOVEL, response -> {
             List<ListTrendingtag.TrendTagsBean> tags = response.getList();
             hotTagSource = tags != null ? tags : Collections.emptyList();
             bindHotTags();
@@ -538,7 +538,7 @@ public class FragmentSearch extends BaseFragment<FragmentSearchBinding> {
             hintViewModel.hideHints();
             Intent intent = new Intent(mContext, SearchActivity.class);
             intent.putExtra(Params.KEY_WORD, entity.getKeyword());
-            intent.putExtra(Params.INDEX, 0);
+            intent.putExtra(Params.INDEX, 1);
             startActivity(intent);
         } else if (type == SearchTypeUtil.SEARCH_TYPE_DB_ILLUSTSID) {
             entity.setSearchTime(System.currentTimeMillis());

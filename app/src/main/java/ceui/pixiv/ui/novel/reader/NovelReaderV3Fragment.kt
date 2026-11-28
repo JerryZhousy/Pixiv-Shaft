@@ -329,6 +329,7 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
                 topInsetPx = bars.top
                 bottomInsetPx = bars.bottom
                 pushStyleAndGeometryIfReady()
+                rebindScrollViewIfActive()
             }
             windowInsets
         }
@@ -631,6 +632,11 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
                 // 系列页「继续阅读」要去的那一篇
                 state.novel?.let { novel ->
                     if (seriesId != null) ReaderProgressStore.saveSeriesLastNovel(seriesId, novel.id)
+                    val pnrActive = !isLocalSource && ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())
+                    if (pnrActive) {
+                        ceui.pixiv.pnr.PnrStore.markConsumed(requireContext(), listOf(novel.id))
+                    }
+                    bb.bindPnrNovel(novel, pnrActive)
                 }
                 pushStyleAndGeometryIfReady()
                 rebindScrollViewIfActive()
@@ -673,6 +679,7 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
             tb.setLiked(novel?.is_bookmarked == true)
             val title = novel?.title
             if (!title.isNullOrEmpty()) tb.setTitle(title)
+            bb.bindPnrNovel(novel, !isLocalSource && ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext()))
         }
 
         viewModel.markerPage.observe(viewLifecycleOwner) { page ->
@@ -874,9 +881,9 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
             width = sv.width.coerceAtLeast(1),
             height = sv.height.coerceAtLeast(1),
             paddingLeft = horizontal,
-            paddingTop = maxOf(topInsetPx.toFloat(), verticalMargin),
+            paddingTop = effectiveTopPaddingPx(verticalMargin, density),
             paddingRight = horizontal,
-            paddingBottom = maxOf(bottomInsetPx.toFloat(), verticalMargin),
+            paddingBottom = effectiveBottomPaddingPx(verticalMargin),
         )
         // Preserve reading position across rebinds (e.g. font-size change).
         // On first bind (charAnchors empty), fall back to persisted progress.
@@ -990,6 +997,11 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
                 }
                 item(getString(R.string.menu_copy_novel_text), R.drawable.chat_ic_content_copy) {
                     copyNovelBodyToClipboard()
+                }
+                if (ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
+                    item(getString(R.string.pnr_rate_menu_entry), R.drawable.ic_favorite_black_24dp) {
+                        ceui.pixiv.pnr.PnrFeedbackHelper.showRatingMenu(this@NovelReaderV3Fragment, novel)
+                    }
                 }
                 addReaderMenuItems()
             }
@@ -1647,6 +1659,12 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
 
     // ---- Layout push --------------------------------------------------------
 
+    private fun effectiveTopPaddingPx(verticalMarginPx: Float, density: Float): Float =
+        topInsetPx.toFloat() + verticalMarginPx + (16f * density)
+
+    private fun effectiveBottomPaddingPx(verticalMarginPx: Float): Float =
+        bottomInsetPx.toFloat() + verticalMarginPx
+
     private fun pushStyleAndGeometryIfReady() {
         val ctx = context ?: return
         val rv = readerView ?: return
@@ -1662,7 +1680,14 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
         val verticalMargin = ReaderSettings.verticalMarginDp * density
         viewModel.updateLayout(
             TypeStyle.from(ctx, snapshot, ReaderSettings.effectiveTheme()),
-            PageGeometry(w, h, horizontal, maxOf(topInsetPx.toFloat(), verticalMargin), horizontal, maxOf(bottomInsetPx.toFloat(), verticalMargin)),
+            PageGeometry(
+                w,
+                h,
+                horizontal,
+                effectiveTopPaddingPx(verticalMargin, density),
+                horizontal,
+                effectiveBottomPaddingPx(verticalMargin),
+            ),
         )
     }
 

@@ -194,6 +194,9 @@ public class FragmentCollection extends BaseFragment<ViewpagerWithTablayoutBindi
         MyOnTabSelectedListener listener = new MyOnTabSelectedListener(allPages);
         baseBind.tabLayout.addOnTabSelectedListener(listener);
         inflateToolbarMenu();
+        if (type == 3) {
+            baseBind.viewPager.setCurrentItem(1, false);
+        }
         baseBind.viewPager.addOnPageChangeListener(new ViewPager.OnPageChangeListener() {
             @Override
             public void onPageScrolled(int i, float v, int i1) {

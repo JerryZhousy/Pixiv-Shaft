@@ -1,0 +1,230 @@
+package ceui.pixiv.pnr
+
+import android.app.Application
+import android.content.Context
+import ceui.loxia.Novel
+import ceui.loxia.Series
+import ceui.loxia.Tag
+import ceui.loxia.User
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class PnrStoreCacheTest {
+
+    private lateinit var ctx: Context
+
+    @Before
+    fun setUp() {
+        ctx = RuntimeEnvironment.getApplication()
+        PnrStore.resetMemoryCacheForTests()
+        PnrStore.clearFeedAndConsumedCache(ctx)
+    }
+
+    private fun sampleNovel(id: Long, title: String = "Novel $id"): Novel = Novel(
+        id = id,
+        title = title,
+        caption = "desc",
+        user = User(id = 100L + id, name = "Author $id"),
+        tags = listOf(Tag(name = "中文"), Tag(name = "原创")),
+        series = Series(id = 500L + id, title = "Series $id"),
+        text_length = 4200,
+        total_bookmarks = 88,
+        total_view = 1000,
+    )
+
+    @Test
+    fun `saveFeedCache and loadFeedCache roundtrip novels and expire stale entries`() {
+        val t0 = 1_700_000_000_000L
+        val novels = listOf(sampleNovel(101L, "First"), sampleNovel(102L, "Second"))
+        PnrStore.saveFeedCache(ctx, novels, nowMs = t0)
+
+        val restored = PnrStore.loadFeedCache(ctx, nowMs = t0 + 60_000L)
+        assertEquals(2, restored.size)
+        assertEquals(101L, restored[0].id)
+        assertEquals("First", restored[0].title)
+        assertEquals("Author 102", restored[1].user?.name)
+        assertEquals(listOf("中文", "原创"), restored[0].tags?.map { it.name })
+
+        // 超过 14 天后过期失效
+        val expired = PnrStore.loadFeedCache(ctx, nowMs = t0 + 15L * 86_400_000L)
+        assertTrue(expired.isEmpty())
+    }
+
+    @Test
+    fun `consumed novels track scrolled opened and rated items cleanly`() {
+        val t0 = System.currentTimeMillis()
+        val n1 = sampleNovel(201L)
+        val n2 = sampleNovel(202L)
+        val n3 = sampleNovel(203L)
+
+        // 翻过标记
+        PnrStore.markScrolledPast(ctx, listOf(n1.id), nowMs = t0)
+        // 点开标记
+        PnrStore.enqueueClick(ctx, n2)
+        // 打分标记
+        PnrStore.enqueueFeedback(ctx, n3, "like")
+
+        // 口味推荐页：已翻过 / 已点开 / 已评价 全过滤
+        assertTrue(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
+        assertTrue(PnrStore.isConsumed(ctx, n2.id, nowMs = t0 + 1_000L))
+        assertTrue(PnrStore.isConsumed(ctx, n3.id, nowMs = t0 + 1_000L))
+        assertFalse(PnrStore.isConsumed(ctx, 299L, nowMs = t0 + 1_000L))
+
+        // 推荐小说页：过滤已点开 / 已评价，但不过滤单纯已翻过的 n1
+        assertFalse(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n1, nowMs = t0 + 1_000L))
+        assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n2, nowMs = t0 + 1_000L))
+        assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n3, nowMs = t0 + 1_000L))
+
+        // 清空缓存与过滤记录
+        PnrStore.clearFeedAndConsumedCache(ctx)
+        assertFalse(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
+        assertFalse(PnrStore.isConsumed(ctx, n2.id, nowMs = t0 + 1_000L))
+        // 已评价记录（local_marks）保留其已评价属性
+        assertTrue(PnrStore.isConsumed(ctx, n3.id, nowMs = t0 + 1_000L))
+        assertEquals(0, PnrStore.feedCacheCount(ctx))
+
+        // 超过 30 天自动淘汰过期记录
+        PnrStore.markScrolledPast(ctx, listOf(n1.id), nowMs = t0)
+        assertTrue(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 1_000L))
+        assertFalse(PnrStore.isConsumed(ctx, n1.id, nowMs = t0 + 31L * 86_400_000L))
+    }
+
+    @Test
+    fun `bookmarking a novel automatically queues like rating without overwriting if already liked`() {
+        val raw = javaClass.classLoader!!.getResourceAsStream("pnr_golden.json")!!
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val weightsJson = org.json.JSONObject(raw).getJSONObject("weights").toString()
+        PnrStore.saveWeights(ctx, weightsJson)
+        val n = sampleNovel(301L)
+
+        ceui.pixiv.actions.PixivActions.autoRateNovelLikedFor(ctx, n)
+        assertEquals("like", PnrStore.getMark(ctx, n.id))
+        val opsAfterFirst = PnrStore.readPendingOps(ctx)
+        assertEquals(1, opsAfterFirst.size)
+        assertEquals("bookmark", opsAfterFirst[0].optString("source"))
+        assertEquals("like", opsAfterFirst[0].optString("verdict"))
+
+        // 已评价为喜欢后再次触发收藏不会重复入队
+        ceui.pixiv.actions.PixivActions.autoRateNovelLikedFor(ctx, n)
+        assertEquals(1, PnrStore.readPendingOps(ctx).size)
+    }
+
+    @Test
+    fun `followed author works blend into normal ranking with score boost instead of pinning at front`() {
+        val raw = javaClass.classLoader!!.getResourceAsStream("pnr_golden.json")!!
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val weights = PnrWeights.fromJson(org.json.JSONObject(raw).getJSONObject("weights").toString())
+
+        fun entry(id: Long, score: Double, following: Boolean): PnrScoredEntry {
+            val novel = sampleNovel(id).copy(
+                series = null,
+                user = User(id = 1000L + id, name = "Author $id", is_followed = following),
+            )
+            val input = PnrStore.novelToPnrInput(novel)
+            val boosted = if (following) PnrWeights.boostProbability(score, 2.0) else score
+            val res = PnrScoreResult(
+                rawScore = score,
+                finalScore = boosted,
+                scorePct = (boosted * 100).toInt(),
+                whyTags = emptyList(),
+                boostTags = emptyList(),
+                penaltyTags = emptyList(),
+                blockedBy = emptyList(),
+                contentTags = emptyList(),
+                expandedTags = emptyList(),
+            )
+            return PnrScoredEntry(novel, input, res, isFollowing = following)
+        }
+
+        val fLow = entry(401L, 0.25, following = true)     // boost(0.25, 2.0) ≈ 0.40
+        val fHigh = entry(402L, 0.70, following = true)    // boost(0.70, 2.0) ≈ 0.824
+        val dMid = entry(403L, 0.75, following = false)    // 0.75 (below boosted 402, above boosted 401)
+        val dTop = entry(404L, 0.95, following = false)    // 0.95 (stays #1!)
+
+        val (ranked, _) = PnrNovelFeedFragment.rankEntries(
+            scored = listOf(fLow, fHigh, dMid, dTop),
+            weights = weights,
+            limit = 10,
+        )
+        assertEquals(listOf(404L, 402L, 403L, 401L), ranked.map { it.novel.id })
+        assertTrue(
+            PnrNovelFeedFragment.formatPnrBadge(fHigh.result, "A", null, isFollowing = true)
+                .startsWith("★ 关注作者")
+        )
+    }
+
+    @Test
+    fun `last clicked novel per feed page persists and is exempted from consumed filtering`() {
+        val pageA = "ceui.pixiv.ui.home.RecmdNovelFeedFragment"
+        val pageB = "ceui.pixiv.pnr.PnrNovelFeedFragment"
+        val n1 = sampleNovel(501L)
+        val n2 = sampleNovel(502L)
+
+        PnrStore.enqueueClick(ctx, n1)
+        PnrStore.enqueueClick(ctx, n2)
+        PnrStore.setLastClickedNovelId(ctx, pageA, n1.id)
+        PnrStore.setLastClickedNovelId(ctx, pageB, n2.id)
+
+        PnrStore.resetMemoryCacheForTests()
+        assertEquals(n1.id, PnrStore.getLastClickedNovelId(ctx, pageA))
+        assertEquals(n2.id, PnrStore.getLastClickedNovelId(ctx, pageB))
+
+        // 页面 A 上 n1 是上次点击的最后一个作品 → 保留不被过滤；n2 不是 → 被过滤
+        assertFalse(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n1, keepLastClickedId = n1.id))
+        assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n2, keepLastClickedId = n1.id))
+        // 上次点击锚点在刷新后保留，即便给出了正向评价也不消失；直到主动点踩或点击新作品覆盖
+        assertFalse(PnrStore.shouldFilterInTasteFeed(ctx, n2, keepLastClickedId = n2.id))
+        PnrStore.enqueueFeedback(ctx, n2, "like")
+        assertFalse(PnrStore.shouldFilterInTasteFeed(ctx, n2, keepLastClickedId = n2.id))
+        assertFalse(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n2, keepLastClickedId = n2.id))
+
+        // 非锚点卡片只要评价（含正向 👍/😐），刷新/下次进入一律过滤不再显示
+        val n3 = sampleNovel(503L)
+        PnrStore.enqueueFeedback(ctx, n1, "like")
+        PnrStore.enqueueFeedback(ctx, n3, "mid")
+        assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n1, keepLastClickedId = n2.id))
+        assertTrue(PnrStore.shouldFilterInTasteFeed(ctx, n1, keepLastClickedId = n2.id))
+        assertTrue(PnrStore.shouldFilterByReadOrOpenedOrRated(ctx, n3, keepLastClickedId = n2.id))
+        assertTrue(PnrStore.shouldFilterInTasteFeed(ctx, n3, keepLastClickedId = n2.id))
+
+        PnrStore.enqueueFeedback(ctx, n2, "dislike")
+        assertTrue(PnrStore.shouldFilterInTasteFeed(ctx, n2, keepLastClickedId = n2.id))
+    }
+
+    @Test
+    fun `undo feedback removes queued op and restores prior mark or clears unrated state`() {
+        val n1 = sampleNovel(601L)
+        PnrStore.enqueueFeedback(ctx, n1, "dislike")
+        assertEquals("dislike", PnrStore.getMark(ctx, n1.id))
+        assertEquals(1, PnrStore.pendingCount(ctx))
+        assertTrue(PnrStore.shouldFilterInTasteFeed(ctx, n1))
+
+        val restoredNull = PnrStore.undoFeedback(ctx, n1.id)
+        assertNull(restoredNull)
+        assertNull(PnrStore.getMark(ctx, n1.id))
+        assertEquals(0, PnrStore.pendingCount(ctx))
+        assertFalse(PnrStore.shouldFilterInTasteFeed(ctx, n1))
+
+        val n2 = sampleNovel(602L)
+        PnrStore.enqueueFeedback(ctx, n2, "like")
+        PnrStore.enqueueFeedback(ctx, n2, "not_interested")
+        assertEquals("not_interested", PnrStore.getMark(ctx, n2.id))
+        assertEquals(2, PnrStore.pendingCount(ctx))
+
+        val restoredLike = PnrStore.undoFeedback(ctx, n2.id)
+        assertEquals("like", restoredLike)
+        assertEquals("like", PnrStore.getMark(ctx, n2.id))
+        assertEquals(1, PnrStore.pendingCount(ctx))
+        assertEquals("like", PnrStore.readPendingOps(ctx).first().optString("verdict"))
+    }
+}

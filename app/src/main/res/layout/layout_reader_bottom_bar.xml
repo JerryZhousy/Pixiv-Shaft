@@ -7,6 +7,15 @@
     android:background="@drawable/bg_reader_bar_bottom"
     android:orientation="vertical">
 
+    <include
+        android:id="@+id/pnr_rating_row"
+        layout="@layout/view_pnr_rating_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="12dp" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="48dp"

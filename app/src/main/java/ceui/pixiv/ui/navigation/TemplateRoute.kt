@@ -91,6 +91,7 @@ enum class TemplateRoute(@JvmField val key: String) {
     AI_TRANSLATE_SETTINGS("自定义AI翻译"),
     DEVICE_TRANSFER("换机迁移"),
     WEBDAV_SETTINGS("WebDAV备份"),
+    PNR_SETTINGS("口味推荐同步"),
     VIEWER_DISMISS_TUNING("大图拖动退出控制"),
     NOVEL_HEADER_SETTINGS("小说信息头"),
     DONATE("捐赠"),

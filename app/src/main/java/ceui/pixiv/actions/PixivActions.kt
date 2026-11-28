@@ -441,6 +441,9 @@ object PixivActions {
     @JvmStatic
     fun bookmarkNovelWithTags(novelId: Long, restrict: String, tags: List<String>) {
         val pooled = ObjectPool.get<Novel>(novelId).value
+        if (pooled != null) {
+            autoRateNovelLiked(pooled)
+        }
         writeNovelBookmarkLocally(novelId, true)
         RateAppManager.onUserEngaged()
         actionQueue.enqueue(
@@ -474,9 +477,22 @@ object PixivActions {
         restrict: String = defaultBookmarkRestrict(),
     ) {
         if (novel.is_bookmarked == bookmark) return
+        // 先写入本地口味评价「喜欢」，使紧随其后的 ObjectPool 通知能当帧高亮 👍 喜欢按钮
+        if (bookmark) autoRateNovelLiked(novel)
         applyNovelBookmark(novel, bookmark, restrict, origin(Analytics.BookmarkMethod.SINGLE.wire))
         // 收藏后自动下载只在主动收藏（非取消）时触发，同插画那支（#880）。
         if (bookmark) autoDownloadNovel(novel)
+    }
+
+    private fun autoRateNovelLiked(novel: Novel) {
+        val ctx = Shaft.getContext()?.applicationContext ?: return
+        autoRateNovelLikedFor(ctx, novel)
+    }
+
+    internal fun autoRateNovelLikedFor(ctx: android.content.Context, novel: Novel) {
+        if (!ceui.pixiv.pnr.PnrFeedbackHelper.isActive(ctx)) return
+        if (ceui.pixiv.pnr.PnrStore.getMark(ctx, novel.id) == "like") return
+        ceui.pixiv.pnr.PnrStore.enqueueFeedback(ctx, novel, "like", source = "bookmark")
     }
 
     /** 收藏一部小说的三件事：写本地、埋 RateApp、入队。批量入口复用它绕开单点的副作用。 */

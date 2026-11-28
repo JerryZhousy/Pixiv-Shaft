@@ -129,5 +129,12 @@ internal fun NovelFeedFragment.showNovelCardMenu(
                 Common.showToast(R.string.watch_later_added)
             }
         }
+        if (ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
+            item(getString(R.string.pnr_rate_menu_entry), R.drawable.ic_favorite_black_24dp) {
+                ceui.pixiv.pnr.PnrFeedbackHelper.showRatingMenu(this@showNovelCardMenu, novel) { verdict ->
+                    onPnrFeedbackApplied(novel.id, verdict)
+                }
+            }
+        }
     }
 }

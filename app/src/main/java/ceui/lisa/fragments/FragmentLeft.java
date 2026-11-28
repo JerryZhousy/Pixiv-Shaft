@@ -44,7 +44,9 @@ import ceui.lisa.utils.Params;
 import ceui.lisa.utils.SystemBarMetrics;
 import ceui.lisa.view.OnCheckChangeListener;
 import ceui.pixiv.feeds.FeedFragment;
-import ceui.pixiv.ui.home.RecmdIllustFeedFragment;
+import ceui.pixiv.pnr.PnrNovelFeedFragment;
+import ceui.pixiv.pnr.PnrPrefs;
+import ceui.pixiv.ui.home.RecmdNovelFeedFragment;
 import ceui.pixiv.ui.navigation.DrawerAvatarHelper;
 import ceui.pixiv.ui.navigation.HomeShellHost;
 import ceui.pixiv.ui.navigation.TemplateRoute;
@@ -674,19 +676,29 @@ public class FragmentLeft extends BaseLazyFragment<FragmentLeftBinding> {
     @Override
     public void lazyData() {
         final boolean hotTagsFirst = Shaft.sSettings.isRecommendHotTagsFirst();
-        final int[] TITLE_RES = new int[]{R.string.recommend_illust, R.string.hot_tag};
-        mFragments = new Fragment[]{
-                RecmdIllustFeedFragment.newInstance(RecmdIllustFeedFragment.TYPE_ILLUST),
-                HotTagsFeedFragment.newInstance(Params.TYPE_ILLUST)
+        final int[] baseTitles = new int[]{R.string.recommend_illust, R.string.hot_tag};
+        final Fragment[] baseFragments = new Fragment[]{
+                new RecmdNovelFeedFragment(),
+                HotTagsFeedFragment.newInstance(Params.TYPE_NOVEL)
         };
         if (hotTagsFirst) {
-            int title = TITLE_RES[0];
-            TITLE_RES[0] = TITLE_RES[1];
-            TITLE_RES[1] = title;
-            Fragment fragment = mFragments[0];
-            mFragments[0] = mFragments[1];
-            mFragments[1] = fragment;
+            int title = baseTitles[0];
+            baseTitles[0] = baseTitles[1];
+            baseTitles[1] = title;
+            Fragment fragment = baseFragments[0];
+            baseFragments[0] = baseFragments[1];
+            baseFragments[1] = fragment;
         }
+        final boolean pnrFirst = PnrPrefs.INSTANCE.getEnabled();
+        final int[] TITLE_RES = pnrFirst
+                ? new int[]{R.string.pnr_tab_title, baseTitles[0], baseTitles[1]}
+                : new int[]{baseTitles[0], baseTitles[1], R.string.pnr_tab_title};
+        mFragments = pnrFirst
+                ? new Fragment[]{new PnrNovelFeedFragment(), baseFragments[0], baseFragments[1]}
+                : new Fragment[]{baseFragments[0], baseFragments[1], new PnrNovelFeedFragment()};
+        final long[] tabIds = pnrFirst
+                ? new long[]{2L, hotTagsFirst ? 1L : 0L, hotTagsFirst ? 0L : 1L}
+                : new long[]{hotTagsFirst ? 1L : 0L, hotTagsFirst ? 0L : 1L, 2L};
         applyTopInsetToFeeds(currentTopInsetPx);
         baseBind.viewPager.setAdapter(new FragmentPagerAdapter(getChildFragmentManager(),
                 FragmentPagerAdapter.BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) {
@@ -698,7 +710,7 @@ public class FragmentLeft extends BaseLazyFragment<FragmentLeftBinding> {
 
             @Override
             public long getItemId(int position) {
-                return hotTagsFirst && position < 2 ? 1 - position : position;
+                return tabIds[position];
             }
 
             @NonNull

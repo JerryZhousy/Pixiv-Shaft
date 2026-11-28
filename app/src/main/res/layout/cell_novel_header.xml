@@ -288,13 +288,27 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- 口味推荐四档快捷打分条（启用/已同步权重时显示，否则 GONE）。 -->
+    <include
+        android:id="@+id/pnr_rating_row"
+        layout="@layout/view_pnr_rating_row"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="20dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/cta_row"
+        app:layout_constraintWidth_max="720dp" />
+
     <Space
         android:id="@+id/hero_band_end"
         android:layout_width="0dp"
         android:layout_height="28dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/cta_row" />
+        app:layout_constraintTop_toBottomOf="@id/pnr_rating_row" />
 
     <!-- ═══ 统计条：上下细线、竖线分隔，数字不上色 ═══ -->
     <LinearLayout

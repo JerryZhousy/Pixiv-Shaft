@@ -42,8 +42,9 @@ abstract class TypeTabsRankFragment : Fragment(R.layout.fragment_year_rank) {
     @StringRes
     protected open fun tabTitleRes(type: String): Int = RankType.titleRes(type)
 
-    /** 首次进入默认停在哪个 tab(下标)。 */
-    protected open val defaultPos: Int get() = 0
+    /** 首次进入默认停在哪个 tab(下标): 优先停在「小说」tab（若本榜单含小说）。 */
+    protected open val defaultPos: Int
+        get() = types.indexOf(RankType.NOVEL).let { if (it >= 0) it else 0 }
 
     /** [type] tab 的子页。子页自己不带 toolbar,且 feed 用 autoLoad=false。 */
     protected abstract fun createPage(type: String): Fragment

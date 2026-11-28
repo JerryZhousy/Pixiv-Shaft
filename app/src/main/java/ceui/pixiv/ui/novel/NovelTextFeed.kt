@@ -623,6 +623,12 @@ private fun bindNovelHeader(
     b.statViews.text = numbers.format(novel.total_view ?: 0)
     b.statBookmarks.text = numbers.format(novel.total_bookmarks ?: 0)
     b.statComments.text = numbers.format(novel.total_comments ?: 0)
+
+    val pnrActive = ceui.pixiv.pnr.PnrFeedbackHelper.isActive(ctx)
+    b.pnrRatingRow.root.isVisible = pnrActive
+    if (pnrActive) {
+        ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(b.pnrRatingRow.root, novel)
+    }
 }
 
 /**

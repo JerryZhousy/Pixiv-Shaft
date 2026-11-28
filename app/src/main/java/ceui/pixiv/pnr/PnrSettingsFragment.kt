@@ -1,0 +1,276 @@
+package ceui.pixiv.pnr
+
+import android.os.Bundle
+import android.text.format.DateUtils
+import android.text.method.HideReturnsTransformationMethod
+import android.text.method.PasswordTransformationMethod
+import android.view.View
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.core.widget.doAfterTextChanged
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import ceui.lisa.R
+import ceui.lisa.databinding.FragmentPnrSettingsBinding
+import ceui.pixiv.ui.common.viewBinding
+import ceui.pixiv.ui.v3.setupV3Toolbar
+import ceui.pixiv.widgets.ProgressTextButton
+import ceui.pixiv.witstudio.dialog.WitDialog
+import ceui.pixiv.witstudio.dialog.WitDialogAction
+import ceui.pixiv.witstudio.theme.V3Palette
+import com.hjq.toast.Toaster
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/**
+ * 电脑端口味推荐器同步设置页：配置局域网 `server.py` 地址、密码、拉取 `weights.json` 与回传队列。
+ */
+class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
+
+    private val binding by viewBinding(FragmentPnrSettingsBinding::bind)
+
+    private var passwordVisible = false
+    private var saved: PnrConfig = PnrConfig(false, "", "", true)
+
+    private var busy = false
+        set(value) {
+            field = value
+            listOf(binding.pnrTestBtn, binding.pnrSyncBtn, binding.pnrClearCacheBtn).forEach {
+                it.isEnabled = !value
+            }
+        }
+
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = handleBackPressed()
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        setupV3Toolbar(binding.root, getString(R.string.pnr_settings_title), content = binding.scrollView)
+        tintButtons()
+        loadSettings()
+        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
+
+        listOf(binding.pnrServerUrls, binding.pnrPassword).forEach {
+            it.doAfterTextChanged { refreshBackCallback() }
+        }
+        binding.pnrEnableSwitch.setOnCheckedChangeListener { _, _ -> refreshBackCallback() }
+        binding.pnrAutoSyncSwitch.setOnCheckedChangeListener { _, _ -> refreshBackCallback() }
+
+        binding.pnrPasswordToggle.setOnClickListener { togglePasswordVisibility() }
+        binding.pnrSaveBtn.setOnClickListener {
+            if (save()) Toaster.show(getString(R.string.aria2_saved))
+        }
+        binding.pnrTestBtn.setOnClickListener { testConnection() }
+        binding.pnrSyncBtn.setOnClickListener { syncNow() }
+        binding.pnrClearCacheBtn.setOnClickListener {
+            PnrStore.clearFeedAndConsumedCache(requireContext().applicationContext)
+            Toaster.show(getString(R.string.pnr_clear_cache_done))
+            renderStatus()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderStatus()
+    }
+
+    private fun tintButtons() {
+        val palette = V3Palette.from(requireContext())
+        listOf<TextView>(binding.pnrSaveBtn, binding.pnrSyncBtn).forEach {
+            it.background = palette.pillPrimary()
+            it.setTextColor(palette.onPrimary)
+        }
+        listOf<TextView>(binding.pnrTestBtn, binding.pnrClearCacheBtn).forEach {
+            it.background = palette.pillSecondary()
+            it.setTextColor(palette.textAccent)
+        }
+    }
+
+    private fun loadSettings() {
+        val config = PnrPrefs.load()
+        saved = config
+        binding.pnrEnableSwitch.isChecked = config.enabled
+        binding.pnrServerUrls.setText(config.serverUrls)
+        binding.pnrPassword.setText(config.password)
+        binding.pnrAutoSyncSwitch.isChecked = config.autoSync
+        renderStatus()
+    }
+
+    private fun formConfig(): PnrConfig = PnrConfig(
+        enabled = binding.pnrEnableSwitch.isChecked,
+        serverUrls = binding.pnrServerUrls.text.toString().trim(),
+        password = binding.pnrPassword.text.toString(),
+        autoSync = binding.pnrAutoSyncSwitch.isChecked,
+    )
+
+    private fun validForm(): PnrConfig? {
+        val cfg = formConfig()
+        if (cfg.candidates.isEmpty() || cfg.password.isEmpty()) {
+            Toaster.show(getString(R.string.pnr_config_required))
+            return null
+        }
+        return cfg
+    }
+
+    private fun save(requireComplete: Boolean = false): Boolean {
+        val cfg = if (requireComplete) (validForm() ?: return false) else formConfig()
+        if (cfg != saved) {
+            PnrPrefs.save(cfg)
+            saved = cfg
+        }
+        PnrSyncWorker.schedule(requireContext())
+        refreshBackCallback()
+        return true
+    }
+
+    private fun isDirty(): Boolean = formConfig() != saved
+
+    private fun refreshBackCallback() {
+        if (view == null) return
+        backCallback.isEnabled = isDirty()
+    }
+
+    private fun handleBackPressed() {
+        if (!isDirty()) {
+            exitPage()
+            return
+        }
+        WitDialog.MessageDialogBuilder(requireContext())
+            .setTitle(getString(R.string.ai_translate_unsaved_title))
+            .setMessage(getString(R.string.pnr_unsaved_message))
+            .addAction(android.R.string.cancel) { d, _ -> d.dismiss() }
+            .addAction(getString(R.string.ai_translate_unsaved_discard)) { d, _ ->
+                d.dismiss()
+                exitPage()
+            }
+            .addAction(0, getString(R.string.ai_translate_unsaved_save), WitDialogAction.ACTION_PROP_NEGATIVE) { d, _ ->
+                d.dismiss()
+                if (save()) exitPage()
+            }
+            .show()
+    }
+
+    private fun exitPage() {
+        backCallback.isEnabled = false
+        requireActivity().onBackPressedDispatcher.onBackPressed()
+    }
+
+    private fun togglePasswordVisibility() {
+        passwordVisible = !passwordVisible
+        val et = binding.pnrPassword
+        val sel = et.selectionEnd
+        et.transformationMethod = if (passwordVisible) {
+            HideReturnsTransformationMethod.getInstance()
+        } else {
+            PasswordTransformationMethod.getInstance()
+        }
+        et.setSelection(sel.coerceAtMost(et.text?.length ?: 0))
+        binding.pnr_password_toggle_icon(passwordVisible)
+    }
+
+    private fun FragmentPnrSettingsBinding.pnr_password_toggle_icon(visible: Boolean) {
+        pnrPasswordToggle.setImageResource(
+            if (visible) R.drawable.ic_baseline_remove_red_eye_24
+            else R.drawable.ic_visibility_off_black_24dp
+        )
+    }
+
+    private fun renderStatus() {
+        val ctx = context ?: return
+        val weights = PnrStore.getWeights(ctx)
+        val pending = PnrStore.pendingCount(ctx)
+        val last = PnrPrefs.lastSync()
+        binding.pnrStatusText.text = buildString {
+            if (weights == null) {
+                append(getString(R.string.pnr_status_no_weights))
+            } else {
+                append(getString(R.string.pnr_status_weights_ready, weights.trainedAt.ifEmpty { "-" }, weights.revision))
+                weights.temporalAuc?.let { auc ->
+                    append("\n")
+                    append(getString(R.string.pnr_status_auc, String.format(Locale.US, "%.3f", auc)))
+                }
+            }
+            append("\n")
+            append(getString(R.string.pnr_status_pending, pending))
+            append("\n")
+            append(
+                getString(
+                    R.string.pnr_status_feed_cache,
+                    PnrStore.feedCacheCount(ctx),
+                    PnrStore.consumedCount(ctx),
+                )
+            )
+            if (last != null) {
+                val whenStr = DateUtils.formatDateTime(
+                    ctx, last.timeMs,
+                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME
+                )
+                append("\n")
+                append(
+                    if (last.success) getString(R.string.pnr_status_last_ok, whenStr, last.message)
+                    else getString(R.string.pnr_status_last_fail, whenStr, last.message)
+                )
+            }
+        }
+    }
+
+    private fun testConnection() {
+        val cfg = validForm() ?: return
+        runWithProgress(binding.pnrTestBtn) {
+            val ping = PnrSyncManager.testConnection(cfg)
+            val msg = if (ping.weightsRevision.isNotEmpty()) {
+                getString(R.string.pnr_test_success_with_model, ping.baseUrl, ping.modelTrainedAt.ifEmpty { ping.weightsRevision })
+            } else {
+                getString(R.string.pnr_test_success_no_model, ping.baseUrl)
+            }
+            Toaster.show(msg)
+        }
+    }
+
+    private fun syncNow() {
+        // 同步前自动启用推荐集成并保存表单
+        binding.pnrEnableSwitch.isChecked = true
+        if (!save(requireComplete = true)) return
+        val cfg = saved
+        val appCtx = requireContext().applicationContext
+        runWithProgress(binding.pnrSyncBtn) {
+            val res = PnrSyncManager.syncNow(appCtx, cfg, forceWeights = true)
+            Toaster.show(
+                getString(
+                    R.string.pnr_sync_done,
+                    if (res.weightsUpdated) getString(R.string.pnr_weights_updated) else getString(R.string.pnr_weights_kept),
+                    res.pushedApplied,
+                )
+            )
+            renderStatus()
+        }
+    }
+
+    private inline fun runWithProgress(
+        button: ProgressTextButton,
+        crossinline block: suspend () -> Unit,
+    ) {
+        if (busy) return
+        busy = true
+        button.showProgress()
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                ensureActive()
+                Toaster.show(t.message ?: t.javaClass.simpleName)
+                renderStatus()
+            } finally {
+                if (view != null) {
+                    button.hideProgress()
+                    busy = false
+                }
+            }
+        }
+    }
+}

@@ -392,6 +392,7 @@ object TemplateRouteFactory {
             TemplateRoute.AI_TRANSLATE_SETTINGS -> AiTranslateSettingsFragment()
             TemplateRoute.DEVICE_TRANSFER -> DeviceTransferFragment()
             TemplateRoute.WEBDAV_SETTINGS -> WebDavSettingsFragment()
+            TemplateRoute.PNR_SETTINGS -> ceui.pixiv.pnr.PnrSettingsFragment()
             TemplateRoute.VIEWER_DISMISS_TUNING -> ViewerDismissTuningFragment()
             TemplateRoute.NOVEL_HEADER_SETTINGS -> NovelHeaderSettingsFragment()
             // 旧 key 是线上契约不能删；已移除的空捐赠页安全降级到关于页。

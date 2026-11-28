@@ -166,6 +166,13 @@ public class FragmentSettingsData extends SettingsPageFragment<FragmentSettingsD
             startActivity(intent);
         });
 
+        // 电脑端口味推荐器同步
+        baseBind.pnrRela.setOnClickListener(v -> {
+            Intent intent = new Intent(mContext, TemplateActivity.class);
+            intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.PNR_SETTINGS.key);
+            startActivity(intent);
+        });
+
         // 上传配置到云端 (moonAPI)
         baseBind.moonUploadRela.setOnClickListener(v -> {
             long uid = SessionManager.INSTANCE.getLoggedInUid();
@@ -275,7 +282,22 @@ public class FragmentSettingsData extends SettingsPageFragment<FragmentSettingsD
     public void onResume() {
         super.onResume();
         refreshWebDavLabel();
+        refreshPnrLabel();
         loadAiResultsSizeAsync();
+    }
+
+    private void refreshPnrLabel() {
+        if (baseBind == null) return;
+        ceui.pixiv.pnr.PnrLastSync sync = ceui.pixiv.pnr.PnrPrefs.INSTANCE.lastSync();
+        if (sync == null) {
+            baseBind.pnrDesc.setText(R.string.pnr_settings_entry_desc);
+            return;
+        }
+        String when = android.text.format.DateUtils.formatDateTime(mContext, sync.getTimeMs(),
+                android.text.format.DateUtils.FORMAT_SHOW_DATE | android.text.format.DateUtils.FORMAT_SHOW_TIME);
+        baseBind.pnrDesc.setText(sync.getSuccess()
+                ? getString(R.string.pnr_status_last_ok, when, sync.getMessage())
+                : getString(R.string.pnr_status_last_fail, when, sync.getMessage()));
     }
 
     /** WebDAV 入口行的状态文字：有备份记录时显示上次结果，否则显示功能简介。 */

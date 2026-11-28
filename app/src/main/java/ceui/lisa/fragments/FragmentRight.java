@@ -497,11 +497,6 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
             transaction.add(R.id.user_recmd_fragment, railFragment, TAG_RAIL);
             any = true;
         }
-        if (illustFragment == null) {
-            illustFragment = new FollowingIllustFeedFragment();
-            transaction.add(R.id.illust_list_container, illustFragment, TAG_ILLUST);
-            any = true;
-        }
         if (any) {
             transaction.commitNowAllowingStateLoss();
         }
@@ -513,6 +508,20 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
                 novelFragment.setTopContentInset(filterBarHeightPx);
             }
         }
+    }
+
+    /** 插画列表按需建（用户切回插画模式才建，默认进小说模式时不发插画请求）。 */
+    private void ensureIllustFragment() {
+        if (illustFragment != null) {
+            return;
+        }
+        illustFragment = new FollowingIllustFeedFragment();
+        if (filterBarHeightPx > 0) {
+            illustFragment.setTopContentInset(filterBarHeightPx);
+        }
+        getChildFragmentManager().beginTransaction()
+                .add(R.id.illust_list_container, illustFragment, TAG_ILLUST)
+                .commitNowAllowingStateLoss();
     }
 
     /**
@@ -562,7 +571,9 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
      */
     private void applyMode() {
         renderModeChrome();
-        if (!pageModel.isIllustMode()) {
+        if (pageModel.isIllustMode()) {
+            ensureIllustFragment();
+        } else {
             ensureNovelFragment();
         }
         pushRestrictToActiveList();

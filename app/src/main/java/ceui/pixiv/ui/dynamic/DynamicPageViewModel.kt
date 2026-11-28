@@ -23,6 +23,6 @@ class DynamicPageViewModel : ViewModel() {
     /** 取 [Params] 的 TYPE_ALL / TYPE_PUBLIC / TYPE_PRIVATE。 */
     var restrict: String = Params.TYPE_ALL
 
-    /** true = 插画/漫画（默认），false = 小说。fixes #844 */
-    var isIllustMode: Boolean = true
+    /** true = 插画/漫画，false = 小说（默认）。 */
+    var isIllustMode: Boolean = false
 }

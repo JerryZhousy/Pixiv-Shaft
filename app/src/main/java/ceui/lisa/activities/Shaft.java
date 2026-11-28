@@ -808,6 +808,8 @@ public class Shaft extends Application implements ServicesProvider {
             registerReceiver(netWorkStateReceiver, filter);
         });
 
+        step("PnrSyncWorker", () -> ceui.pixiv.pnr.PnrSyncWorker.schedule(this));
+
         try {
             FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(
                     sSettings.isFirebaseEnable()

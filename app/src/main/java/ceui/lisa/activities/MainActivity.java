@@ -215,20 +215,9 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
         splashScreen.setKeepOnScreenCondition(() -> !splashResolved);
         super.onCreate(savedInstanceState);
-        if (Shaft.sSettings.isRecommendHotTagsFirst()
-                || baseFragments == null
-                || !(baseFragments[getNavigationInitPosition()] instanceof FragmentLeft)) {
-            homeRefreshSettled = true;
-            markSplashResolved();
-        } else {
-            // 启动页是首页推荐 tab：开屏要等 feed 的「本地优先」快照才放行，而那份快照的读取
-            // （Room + JSON 解析，实测 ~290ms，全在后台）原本要等 Fragment 的 onViewCreated
-            // 才起跑——比首帧还晚，主线程画完首帧后只能空等。这里提前到 Activity.onCreate
-            // 就并行跑起来（见 HomeFeedFirstPagePrefetch）。
-            ceui.pixiv.feeds.cache.HomeFeedFirstPagePrefetch.INSTANCE.warm();
-            new Handler(Looper.getMainLooper())
-                    .postDelayed(this::markSplashResolved, SPLASH_SAFETY_TIMEOUT_MS);
-        }
+        // 首页默认「推荐」已切为小说流，不再等待 RecmdIllustFeedFragment 的 ColdStartSplashHost 信号
+        homeRefreshSettled = true;
+        markSplashResolved();
     }
 
     @Override
@@ -908,9 +897,9 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         navPresenter.updateMenuView(true);
         // 侧栏分割线下的快捷入口（原型的「收藏 / 下载」），与侧边菜单同一套分发
         baseBind.navigationRail.addShortcut(
-                R.id.illust_star,
+                R.id.novel_star,
                 R.string.rail_bookmarks,
-                DrawerIconCatalog.iconFor(R.id.illust_star));
+                DrawerIconCatalog.iconFor(R.id.novel_star));
         baseBind.navigationRail.addShortcut(
                 nav_gallery, R.string.rail_downloads, DrawerIconCatalog.iconFor(nav_gallery));
         final ceui.lisa.adapters.LazyFragmentPagerAdapter lazyAdapter =

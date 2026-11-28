@@ -26,20 +26,39 @@ class NovelFeedItem(
      * 设置改回去时原地回来。语义见 [FeedItem.hidden]。
      */
     override val hidden: Boolean = false,
+    /** 个人口味推荐得分与命中标签摘要（仅口味推荐流传入，其余页面为 null 自动隐藏）。 */
+    val pnrBadge: String? = null,
+    /** 负向评价后原地折叠为 1~2 行提示条时记录评价 verdict；null 表示正常展开。 */
+    val pnrCollapsedVerdict: String? = null,
 ) : FeedItem {
 
     override val feedKey: Any get() = novel.id
 
     override fun equals(other: Any?): Boolean {
         return other is NovelFeedItem && other.novel == novel &&
-            other.trendingScore == trendingScore && other.hidden == hidden
+            other.trendingScore == trendingScore && other.hidden == hidden &&
+            other.pnrBadge == pnrBadge && other.pnrCollapsedVerdict == pnrCollapsedVerdict
     }
 
     override fun hashCode(): Int =
-        (novel.hashCode() * 31 + (trendingScore?.hashCode() ?: 0)) * 31 + hidden.hashCode()
+        (((novel.hashCode() * 31 + (trendingScore?.hashCode() ?: 0)) * 31 + hidden.hashCode()) * 31 +
+            (pnrBadge?.hashCode() ?: 0)) * 31 + (pnrCollapsedVerdict?.hashCode() ?: 0)
 
     fun withHidden(hidden: Boolean): NovelFeedItem =
-        if (this.hidden == hidden) this else NovelFeedItem(novel, trendingScore, hidden)
+        if (this.hidden == hidden) this else NovelFeedItem(novel, trendingScore, hidden, pnrBadge, pnrCollapsedVerdict)
+
+    fun withPnrBadge(badge: String?): NovelFeedItem =
+        if (this.pnrBadge == badge) this else NovelFeedItem(novel, trendingScore, hidden, badge, pnrCollapsedVerdict)
+
+    fun withPnrCollapsedVerdict(verdict: String?): NovelFeedItem =
+        if (this.pnrCollapsedVerdict == verdict) this else NovelFeedItem(novel, trendingScore, hidden, pnrBadge, verdict)
+
+    fun withPnrState(badge: String?, collapsedVerdict: String?): NovelFeedItem =
+        if (this.pnrBadge == badge && this.pnrCollapsedVerdict == collapsedVerdict) {
+            this
+        } else {
+            NovelFeedItem(novel, trendingScore, hidden, badge, collapsedVerdict)
+        }
 
     /**
      * 收藏态变更：copy 出新实例（相等性变化触发 DiffUtil 重绑爱心 + 收藏数），保留 [trendingScore]。
@@ -55,6 +74,8 @@ class NovelFeedItem(
             novel.copy(is_bookmarked = liked, total_bookmarks = newCount),
             trendingScore,
             hidden,
+            pnrBadge,
+            pnrCollapsedVerdict,
         )
     }
 

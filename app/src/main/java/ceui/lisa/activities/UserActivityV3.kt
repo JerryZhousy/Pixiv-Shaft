@@ -650,15 +650,23 @@ class UserActivityV3 : BaseActivity<ActivityUserV3Binding>() {
         hasRequest: Boolean,
     ) {
         if (tabKinds.isNotEmpty()) return
+        if (hasNovel) tabKinds.add(TabKind.NOVEL)
+        if (hasNovelSeries) tabKinds.add(TabKind.NOVEL_SERIES) // 紧跟小说
         if (hasIllust) tabKinds.add(TabKind.ILLUST)
         if (hasManga) tabKinds.add(TabKind.MANGA)
         if (hasMangaSeries) tabKinds.add(TabKind.MANGA_SERIES) // 紧跟漫画
-        if (hasNovel) tabKinds.add(TabKind.NOVEL)
-        if (hasNovelSeries) tabKinds.add(TabKind.NOVEL_SERIES) // 紧跟小说
         tabKinds.add(TabKind.COLLECTION)
         if (hasRequest) tabKinds.add(TabKind.REQUEST) // 约稿中紧贴资料左侧
         tabKinds.add(TabKind.INFO)
         pagerAdapter?.notifyItemRangeInserted(0, tabKinds.size)
+        val defaultPos = when {
+            tabKinds.contains(TabKind.NOVEL) -> tabKinds.indexOf(TabKind.NOVEL)
+            tabKinds.contains(TabKind.NOVEL_SERIES) -> tabKinds.indexOf(TabKind.NOVEL_SERIES)
+            else -> -1
+        }
+        if (defaultPos > 0) {
+            baseBind.viewPager.setCurrentItem(defaultPos, false)
+        }
     }
 
     /**
@@ -745,19 +753,29 @@ class UserActivityV3 : BaseActivity<ActivityUserV3Binding>() {
             // 旋转恢复 / 下拉刷新:列表已在,只按需补插条件 tab。MANGA 在插画之后,MANGA_SERIES 紧跟
             // MANGA(漫画 tab 不在时退到收藏之前的位置,等价于落在漫画本该在的地方),NOVEL / NOVEL_SERIES
             // 在收藏之前(NOVEL_SERIES 先插使其落在 NOVEL 之后),REQUEST 在资料之前(紧贴资料左侧)。
-            if (profile.total_manga > 0) ensureConditionalTab(TabKind.MANGA, 1)
+            if (profile.total_novels > 0) {
+                ensureConditionalTab(TabKind.NOVEL, 0)
+            }
+            if (profile.total_novel_series > 0) {
+                val novelIndex = tabKinds.indexOf(TabKind.NOVEL)
+                ensureConditionalTab(
+                    TabKind.NOVEL_SERIES,
+                    if (novelIndex >= 0) novelIndex + 1 else 0,
+                )
+            }
+            if (profile.total_manga > 0) {
+                val illustIndex = tabKinds.indexOf(TabKind.ILLUST)
+                ensureConditionalTab(
+                    TabKind.MANGA,
+                    if (illustIndex >= 0) illustIndex + 1 else tabKinds.indexOf(TabKind.COLLECTION),
+                )
+            }
             if (profile.total_illust_series > 0) {
                 val mangaIndex = tabKinds.indexOf(TabKind.MANGA)
                 ensureConditionalTab(
                     TabKind.MANGA_SERIES,
                     if (mangaIndex >= 0) mangaIndex + 1 else tabKinds.indexOf(TabKind.COLLECTION),
                 )
-            }
-            if (profile.total_novels > 0) {
-                ensureConditionalTab(TabKind.NOVEL, tabKinds.indexOf(TabKind.COLLECTION))
-            }
-            if (profile.total_novel_series > 0) {
-                ensureConditionalTab(TabKind.NOVEL_SERIES, tabKinds.indexOf(TabKind.COLLECTION))
             }
             if (isAcceptRequest) {
                 ensureConditionalTab(TabKind.REQUEST, tabKinds.indexOf(TabKind.INFO))

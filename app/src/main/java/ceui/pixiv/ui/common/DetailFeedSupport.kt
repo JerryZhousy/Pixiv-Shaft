@@ -69,6 +69,14 @@ fun Fragment.openUserActivity(userId: Long) {
 }
 
 fun Fragment.openNovelDetail(novelId: Long) {
+    if (ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
+        val novel = ObjectPool.get<Novel>(novelId).value
+        if (novel != null) {
+            ceui.pixiv.pnr.PnrStore.enqueueClick(requireContext(), novel)
+        } else {
+            ceui.pixiv.pnr.PnrStore.markConsumed(requireContext(), listOf(novelId))
+        }
+    }
     if (requireContext().tryOpenNovelReaderDirect(novelId)) return
     startActivity(Intent(requireContext(), TemplateActivity::class.java).apply {
         putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.NOVEL_DETAIL.key)

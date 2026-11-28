@@ -102,6 +102,9 @@ class FragmentHistoryTabs : Fragment(R.layout.viewpager_with_tablayout) {
             override fun getPageTitle(position: Int): CharSequence = tabs[position].first
         }
         binding.tabLayout.setupWithViewPager(binding.viewPager)
+        if (savedInstanceState == null) {
+            binding.viewPager.setCurrentItem(1, false)
+        }
 
         setupSearchMenu()
 

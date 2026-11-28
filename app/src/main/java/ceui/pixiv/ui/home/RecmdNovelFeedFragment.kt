@@ -1,5 +1,6 @@
 package ceui.pixiv.ui.home
 
+import android.content.Context
 import android.content.Intent
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -24,6 +25,8 @@ import ceui.pixiv.feeds.FeedRenderer
 import ceui.pixiv.feeds.pixiv.cachedPixivFeedSource
 import ceui.pixiv.feeds.feedRenderer
 import ceui.pixiv.feeds.feedViewModels
+import ceui.pixiv.pnr.PnrFeedbackHelper
+import ceui.pixiv.pnr.PnrStore
 import ceui.pixiv.ui.common.NovelFeedFragment
 import ceui.pixiv.ui.common.NovelFeedItem
 import ceui.pixiv.ui.common.NovelMuteStore
@@ -53,12 +56,13 @@ class RecmdNovelFeedFragment : NovelFeedFragment() {
             .filterNot { NovelMuteStore.isMuted(it.id) }.mapNotNull { it.title }
 
     override val feedViewModel by feedViewModels {
+        val appCtx = requireContext().applicationContext
         // 本地优先：给稳定 slot 开磁盘缓存，冷启秒显上次首屏再拉最新覆盖。
         cachedPixivFeedSource(
             slot = "recmd-novel",
             initialFetch = { Client.appApi.getRecommendedNovelsWithRanking() },
         ) { resp, phase ->
-            mapRecmdNovelPage(resp.novels, resp.ranking_novels, phase)
+            mapRecmdNovelPage(appCtx, resp.novels, resp.ranking_novels, phase)
         }
     }
 
@@ -156,13 +160,28 @@ class RecmdNovelFeedFragment : NovelFeedFragment() {
          * 页响应 → 条目。跑在 Default 线程、被 VM 长期持有，放伴生对象保证零捕获。
          * 首屏把 ranking_novels 拼成排行榜预览头插到最前。预览头同样滤掉屏蔽的作品/标签/作者
          *（issue #543，同插画侧 mapRecmdPage）；R18 口味过滤照旧不适用。
+         *
+         * 启用 PNR 集成后，推荐流同步过滤已读 / 已点开 / 已评价作品，但保留单纯「已翻过」的作品。
          */
-        private fun mapRecmdNovelPage(
+        internal fun mapRecmdNovelPage(
+            appCtx: Context,
             novels: List<Novel>,
             rankingNovels: List<Novel>,
             phase: FeedLoadPhase,
         ): List<FeedItem> {
-            val listItems = novels.mapNotNull { NovelFeedItem.of(it) }
+            ReaderProgressStore.ensureLoaded()
+            val filterConsumed = PnrFeedbackHelper.isActive(appCtx)
+            val keepLastClickedId = PnrStore.getLastClickedNovelId(
+                appCtx,
+                RecmdNovelFeedFragment::class.java.name,
+            )
+            val listItems = novels.mapNotNull { novel ->
+                if (filterConsumed && PnrStore.shouldFilterByReadOrOpenedOrRated(appCtx, novel, keepLastClickedId)) {
+                    null
+                } else {
+                    NovelFeedItem.of(novel)
+                }
+            }
             if (!phase.isFirstPage) {
                 return listItems
             }

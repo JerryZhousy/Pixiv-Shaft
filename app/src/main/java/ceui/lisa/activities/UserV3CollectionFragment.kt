@@ -31,7 +31,7 @@ private const val SEG_NOVEL = 1
 class UserV3CollectionFragment : Fragment(), UserV3TopInsetConsumer {
 
     private var userId = 0L
-    private var selected = SEG_ILLUST
+    private var selected = SEG_NOVEL
     private var contentLoaded = false
     private var hostTopInsetPx = 0
     private var observedListView: RecyclerView? = null
@@ -81,7 +81,7 @@ class UserV3CollectionFragment : Fragment(), UserV3TopInsetConsumer {
         segIllust.setOnClickListener { select(SEG_ILLUST) }
         segNovel.setOnClickListener { select(SEG_NOVEL) }
 
-        selected = savedInstanceState?.getInt(STATE_SEGMENT, SEG_ILLUST) ?: SEG_ILLUST
+        selected = savedInstanceState?.getInt(STATE_SEGMENT, SEG_NOVEL) ?: SEG_NOVEL
         // 旋转/重建时 childFragmentManager 会自己恢复内嵌 fragment,标记为已加载,别再 replace 丢滚动位置。
         if (savedInstanceState != null) {
             contentLoaded = childFragmentManager.findFragmentById(R.id.collection_container) != null

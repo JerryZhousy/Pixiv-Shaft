@@ -38,14 +38,14 @@ class MonthRankFragment : Fragment(R.layout.fragment_month_rank), RankPickerShee
     private var buckets: List<ShaftApiV2.MonthBucket> = emptyList()
     /** 当前展示的月份 `YYYY-MM`。重建后靠它恢复选择条文案与 sheet 选中态。 */
     private var currentMonth: String? = null
-    private var currentTypePos: Int = 0
+    private var currentTypePos: Int = 2
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
         savedInstanceState?.let {
             currentMonth = it.getString(KEY_CURRENT_MONTH)
-            currentTypePos = it.getInt(KEY_TYPE_POS, 0)
+            currentTypePos = it.getInt(KEY_TYPE_POS, 2)
         }
 
         binding.toolbar.title = " "

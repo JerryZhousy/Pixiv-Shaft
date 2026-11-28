@@ -75,6 +75,8 @@ private val PAYLOAD_NOVEL_SPOILER_CHANGED = Any()
 private val PAYLOAD_NOVEL_SELECTION = Any()
 private val PAYLOAD_NOVEL_TITLE = Any()
 private val PAYLOAD_NOVEL_PROGRESS = Any()
+private val PAYLOAD_NOVEL_PNR = Any()
+private val PAYLOAD_NOVEL_LAST_CLICKED = Any()
 
 /** 封面 Glide 请求去重 key（存在 ImageView.tag 上）：url + 请求尺寸 + 是否模糊。 */
 private data class NovelImageRequestKey(
@@ -184,8 +186,27 @@ abstract class NovelFeedFragment(
      */
     protected val novelGlide: RequestManager by lazy { Glide.with(this) }
 
+    protected open val lastClickedPageKey: String
+        get() {
+            val tag = arguments?.let { args ->
+                listOf("data_type", "type", "restrict", "user_id", "novel_length", "year", "tag", "month")
+                    .mapNotNull { k ->
+                        args.get(k)?.toString()?.takeIf { it.isNotEmpty() }?.let { "$k=$it" }
+                    }
+                    .joinToString(",")
+            }.orEmpty()
+            return if (tag.isEmpty()) javaClass.name else "${javaClass.name}:$tag"
+        }
+
+    private var lastClickedNovelId: Long? = null
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        lastClickedNovelId = ceui.pixiv.pnr.PnrStore.getLastClickedNovelId(
+            requireContext().applicationContext,
+            lastClickedPageKey,
+        )
+        pruneCollapsedPnrCards()
         pinHostGlide(novelGlide)
         // 其它列表/详情页收藏某小说 → 广播回流本列表(双向同步;沿用 legacy CommonReceiver 的广播契约)
         feedLikeSync<NovelFeedItem>(
@@ -196,6 +217,7 @@ abstract class NovelFeedFragment(
         ).bind(requireContext(), viewLifecycleOwner)
         observeMuteRevision()
         observeReadingProgressRevision()
+        observePnrMarksRevision()
         titleTranslations.state.observe(viewLifecycleOwner) { state ->
             onNovelTitleTranslationsChanged()
             state.error?.getContentIfNotHandled()?.let { error ->
@@ -240,6 +262,7 @@ abstract class NovelFeedFragment(
         showTags: Boolean = true,
         showSeries: Boolean = true,
         multiSelect: NovelMultiSelectReceiver? = null,
+        showPnrActions: Boolean = false,
     ) = feedRenderer<NovelFeedItem, RecyNovelBinding>(
         inflate = RecyNovelBinding::inflate,
         create = { cell ->
@@ -253,9 +276,17 @@ abstract class NovelFeedFragment(
             cell.binding.root.setOnClick {
                 if (toggleIfSelecting()) return@setOnClick
                 val tapped = cell.itemOrNull ?: return@setOnClick
+                if (tapped.pnrCollapsedVerdict != null) return@setOnClick
                 // 已屏蔽的卡：点一下 = 取消屏蔽，再点才打开（对齐插画卡）。不直接打开——
                 // 否则「屏蔽」等于没屏蔽，手一滑就把刚盖住的东西整屏铺开了。
-                unmuteOr(tapped.novel) { openNovelDetail(tapped.novel.id) }
+                unmuteOr(tapped.novel) {
+                    recordLastClickedNovel(tapped.novel.id)
+                    openNovelDetail(tapped.novel.id)
+                }
+            }
+            cell.binding.pnrCollapsedUndo.setOnClick {
+                val tapped = cell.itemOrNull ?: return@setOnClick
+                undoPnrFeedback(tapped.novel.id)
             }
             // 长按 = 批量操作入口（issue #974），语义对齐插画卡的长按菜单。
             // 挂在基类的 renderer 上，所有小说列表页（推荐 / 收藏 / 关注 / 用户 / 搜索…）一起有。
@@ -267,6 +298,7 @@ abstract class NovelFeedFragment(
             // like 不挂：它自己的长按是「按标签收藏」，不能被顶掉。
             val onCardLongPress = View.OnLongClickListener { v ->
                 val pressed = cell.itemOrNull ?: return@OnLongClickListener false
+                if (pressed.pnrCollapsedVerdict != null) return@OnLongClickListener false
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 showNovelCardMenu(pressed)
                 true
@@ -316,10 +348,10 @@ abstract class NovelFeedFragment(
         // 里的 holder 是「只 detach、不重新 onBind」的，滚出去一点点再滚回来不会走绑定，
         // 少了这个钩子 requestedRunning 永远停在 false，粒子层直接一帧都不画（对齐插画卡）。
         attach = { cell ->
-            val spoilered = cell.itemOrNull?.let {
-                NovelMuteStore.isMuted(it.novel.id) || IllustNovelFilter.shouldBlurAi(it.novel)
-            }
-            if (spoilered == true) {
+            val item = cell.itemOrNull
+            val spoilered = item != null && item.pnrCollapsedVerdict == null &&
+                (NovelMuteStore.isMuted(item.novel.id) || IllustNovelFilter.shouldBlurAi(item.novel))
+            if (spoilered) {
                 cell.binding.spoilerParticles.setParticleAnimationRunning(true)
             }
         },
@@ -327,8 +359,10 @@ abstract class NovelFeedFragment(
             cell.binding.spoilerParticles.setParticleAnimationRunning(false)
         },
         changePayload = { old, new ->
-            // 只有收藏态/收藏数变了 → 局部重绑;其它字段(含热度分)变则回退全量绑定
+            // 只有收藏态/收藏数变了 → 局部重绑;其它字段(含热度分、折叠状态)变则回退全量绑定
             if (old.trendingScore == new.trendingScore &&
+                old.pnrBadge == new.pnrBadge &&
+                old.pnrCollapsedVerdict == new.pnrCollapsedVerdict &&
                 old.novel.copy(
                     is_bookmarked = new.novel.is_bookmarked,
                     total_bookmarks = new.novel.total_bookmarks,
@@ -339,9 +373,14 @@ abstract class NovelFeedFragment(
             val known = payloads.all {
                 it === PAYLOAD_NOVEL_BOOKMARK || it === PAYLOAD_NOVEL_SPOILER_CHANGED ||
                     it === PAYLOAD_NOVEL_SELECTION || it === PAYLOAD_NOVEL_TITLE ||
-                    it === PAYLOAD_NOVEL_PROGRESS
+                    it === PAYLOAD_NOVEL_PROGRESS || it === PAYLOAD_NOVEL_PNR ||
+                    it === PAYLOAD_NOVEL_LAST_CLICKED
             }
             if (known) {
+                if (cell.item.pnrCollapsedVerdict != null) {
+                    bindNovelCardSelection(cell.binding, cell.item.novel, multiSelect, collapsed = true)
+                    return@feedRenderer true
+                }
                 if (payloads.any { it === PAYLOAD_NOVEL_TITLE }) {
                     val novel = cell.item.novel
                     val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
@@ -358,11 +397,24 @@ abstract class NovelFeedFragment(
                     loadNovelCover(cell.binding.cover, novel, spoilered)
                     renderSpoilerParticles(cell.binding.spoilerParticles, show = spoilered, animate = true)
                     // 掩码涉及多个 view（文字换占位条/次级信息隐藏），跟全量绑定共用同一分支。
-                    bindNovelCardContent(cell.binding, novel, cell.item.trendingScore, spoilered, showTags, showSeries)
+                    bindNovelCardContent(cell.binding, novel, cell.item.trendingScore, cell.item.pnrBadge, spoilered, showTags, showSeries, showPnrActions)
                 } else if (payloads.any { it === PAYLOAD_NOVEL_PROGRESS }) {
                     val novel = cell.item.novel
                     val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
                     bindNovelReadingProgress(cell.binding, novel, spoilered)
+                } else if (payloads.any { it === PAYLOAD_NOVEL_PNR }) {
+                    val novel = cell.item.novel
+                    val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
+                    if (!spoilered && showPnrActions) {
+                        ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(cell.binding.pnrRatingRow.root, novel) { verdict ->
+                            onPnrFeedbackApplied(novel.id, verdict)
+                        }
+                    }
+                }
+                if (payloads.any { it === PAYLOAD_NOVEL_LAST_CLICKED }) {
+                    val novel = cell.item.novel
+                    val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
+                    bindLastClickedMarker(cell.binding, novel, spoilered)
                 }
                 // 掩码分支会重设爱心可见性，勾选态放最后覆盖
                 bindNovelCardSelection(cell.binding, cell.item.novel, multiSelect)
@@ -372,8 +424,13 @@ abstract class NovelFeedFragment(
             }
         },
     ) { cell ->
-        bindNovelCard(cell, showTags, showSeries)
-        bindNovelCardSelection(cell.binding, cell.item.novel, multiSelect)
+        bindNovelCard(cell, showTags, showSeries, showPnrActions)
+        bindNovelCardSelection(
+            cell.binding,
+            cell.item.novel,
+            multiSelect,
+            collapsed = cell.item.pnrCollapsedVerdict != null,
+        )
     }
 
     /**
@@ -382,9 +439,19 @@ abstract class NovelFeedFragment(
      */
     protected fun notifyNovelCardSelectionChanged() = rebindAllNovelCards(PAYLOAD_NOVEL_SELECTION)
 
-    /** 多选时爱心换成勾选框、选中卡铺一层主题色 10% 的圆角底；没接多选的页面直接返回。 */
-    private fun bindNovelCardSelection(b: RecyNovelBinding, novel: Novel, multiSelect: NovelMultiSelectReceiver?) {
-        multiSelect ?: return
+    /** 多选时爱心换成勾选框、选中卡铺一层主题色 10% 的圆角底；非多选态保留上次点击高亮。 */
+    private fun bindNovelCardSelection(
+        b: RecyNovelBinding,
+        novel: Novel,
+        multiSelect: NovelMultiSelectReceiver?,
+        collapsed: Boolean = false,
+    ) {
+        val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
+        val isLastClicked = !collapsed && !spoilered && lastClickedNovelId == novel.id
+        if (multiSelect == null) {
+            applyCardHighlightBackground(b, isLastClicked)
+            return
+        }
         val selecting = multiSelect.isNovelMultiSelectMode()
         val selected = selecting && multiSelect.isNovelSelected(novel.id)
         b.selectIndicator.isVisible = selecting
@@ -399,14 +466,53 @@ abstract class NovelFeedFragment(
             )
             b.selectIndicator.imageTintList =
                 ColorStateList.valueOf(if (selected) palette.primary else palette.floatingPillContent)
+            applyCardHighlightBackground(b, selected)
         } else {
-            val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
             b.like.isVisible = !spoilered
+            applyCardHighlightBackground(b, isLastClicked)
         }
-        b.root.background = if (selected) {
+    }
+
+    private fun applyCardHighlightBackground(b: RecyNovelBinding, highlighted: Boolean) {
+        b.root.background = if (highlighted) {
             shape(b.root.context.dpF(16f), V3Palette.from(b.root.context).alpha10)
         } else {
             null
+        }
+    }
+
+    private fun bindLastClickedMarker(b: RecyNovelBinding, novel: Novel, spoilered: Boolean) {
+        val isLastClicked = !spoilered && lastClickedNovelId == novel.id
+        b.lastClickedBadge.isVisible = isLastClicked
+        if (isLastClicked) {
+            val palette = V3Palette.from(b.root.context)
+            b.lastClickedBadge.background = palette.pillSecondary(b.root.context.dpF(8f))
+            b.lastClickedBadge.setTextColor(palette.textAccent)
+        }
+    }
+
+    private fun recordLastClickedNovel(novelId: Long) {
+        if (novelId <= 0L) return
+        val prev = lastClickedNovelId
+        lastClickedNovelId = novelId
+        ceui.pixiv.pnr.PnrStore.setLastClickedNovelId(
+            requireContext().applicationContext,
+            lastClickedPageKey,
+            novelId,
+        )
+        if (prev != null && prev != novelId) {
+            rebindNovelCardWithPayload(prev, PAYLOAD_NOVEL_LAST_CLICKED)
+        }
+        rebindNovelCardWithPayload(novelId, PAYLOAD_NOVEL_LAST_CLICKED)
+    }
+
+    private fun rebindNovelCardWithPayload(novelId: Long, payload: Any) {
+        val adapter = feedAdapter ?: return
+        val position = adapter.currentList.indexOfFirst {
+            it is NovelFeedItem && it.novel.id == novelId
+        }
+        if (position >= 0) {
+            adapter.notifyItemChanged(position, payload)
         }
     }
 
@@ -414,16 +520,42 @@ abstract class NovelFeedFragment(
         cell: FeedCell<NovelFeedItem, RecyNovelBinding>,
         showTags: Boolean,
         showSeries: Boolean,
+        showPnrActions: Boolean,
     ) {
         val b = cell.binding
         val novel = cell.item.novel
+        val collapsedVerdict = cell.item.pnrCollapsedVerdict
+        if (collapsedVerdict != null) {
+            b.spoilerParticles.animate().cancel()
+            b.spoilerParticles.alpha = 1f
+            b.spoilerParticles.setParticleAnimationRunning(false)
+            b.spoilerParticles.isVisible = false
+            novelGlide.clear(b.cover)
+            b.cover.tag = null
+            novelGlide.clear(b.userHead)
+            b.novelCardContent.isVisible = false
+            b.pnrCollapsedCard.isVisible = true
+            val ctx = b.root.context
+            val palette = V3Palette.from(ctx)
+            b.pnrCollapsedCard.background = shape(0f, palette.alpha10)
+            b.pnrCollapsedTitle.text = novelDisplayTitle(novel.title)
+            b.pnrCollapsedVerdict.text = ctx.getString(
+                R.string.pnr_collapsed_verdict_fmt,
+                ceui.pixiv.pnr.PnrNovelFeedFragment.verdictText(collapsedVerdict),
+            )
+            b.pnrCollapsedUndo.background = palette.pillSecondary(ctx.dpF(8f))
+            b.pnrCollapsedUndo.setTextColor(palette.textAccent)
+            return
+        }
+        b.pnrCollapsedCard.isVisible = false
+        b.novelCardContent.isVisible = true
         // 打码与否的真源是本地屏蔽名单 + AI 屏蔽强度，bind 时现读：其它页面改了屏蔽/设置，
         // 本页滑动复用一次就跟上（条目本身不带这个状态，见 PAYLOAD_NOVEL_SPOILER_CHANGED；
         // 没被回收的卡由 observeMuteRevision 补绑）。
         val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
         loadNovelCover(b.cover, novel, spoilered)
         renderSpoilerParticles(b.spoilerParticles, show = spoilered, animate = false)
-        bindNovelCardContent(b, novel, cell.item.trendingScore, spoilered, showTags, showSeries)
+        bindNovelCardContent(b, novel, cell.item.trendingScore, cell.item.pnrBadge, spoilered, showTags, showSeries, showPnrActions)
     }
 
     /** 内容区绑定的两分支入口：屏蔽态走掩码（占位条 + 隐藏次级信息），否则走正常文本。 */
@@ -431,13 +563,15 @@ abstract class NovelFeedFragment(
         b: RecyNovelBinding,
         novel: Novel,
         trendingScore: Float?,
+        pnrBadge: String?,
         spoilered: Boolean,
         showTags: Boolean,
         showSeries: Boolean,
+        showPnrActions: Boolean,
     ) {
         applyNovelSpoilerMask(b, novel, masked = spoilered, showSeries = showSeries)
         if (!spoilered) {
-            renderNovelCardText(b, novel, trendingScore, showTags, showSeries)
+            renderNovelCardText(b, novel, trendingScore, pnrBadge, showTags, showSeries, showPnrActions)
         }
     }
 
@@ -445,8 +579,10 @@ abstract class NovelFeedFragment(
         b: RecyNovelBinding,
         novel: Novel,
         trendingScore: Float?,
+        pnrBadge: String?,
         showTags: Boolean,
         showSeries: Boolean,
+        showPnrActions: Boolean,
     ) {
         val ctx = b.root.context
         val palette = V3Palette.from(ctx)
@@ -490,6 +626,15 @@ abstract class NovelFeedFragment(
         novel.user?.let { novelGlide.load(GlideUtil.getHead(it)).into(b.userHead) }
 
         bindNovelReadingProgress(b, novel, spoilered = false)
+        bindLastClickedMarker(b, novel, spoilered = false)
+        b.pnrBadge.isVisible = !pnrBadge.isNullOrBlank()
+        b.pnrBadge.text = pnrBadge ?: ""
+        b.pnrRatingRow.root.isVisible = showPnrActions
+        if (showPnrActions) {
+            ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(b.pnrRatingRow.root, novel) { verdict ->
+                onPnrFeedbackApplied(novel.id, verdict)
+            }
+        }
         renderNovelLike(b.like, novel.is_bookmarked == true)
     }
 
@@ -540,7 +685,7 @@ abstract class NovelFeedFragment(
                 tv.background = null
             }
         }
-        listOf(b.date, b.bookmarkCount, b.howManyWord, b.badgeAi, b.trendingScore, b.novelTag, b.userHead, b.like)
+        listOf(b.date, b.bookmarkCount, b.howManyWord, b.badgeAi, b.trendingScore, b.novelTag, b.userHead, b.like, b.pnrBadge, b.pnrRatingRow.root, b.lastClickedBadge)
             .forEach { it.isVisible = !masked }
         // 屏蔽态不泄露本地阅读进度；非屏蔽态由 renderNovelCardText 直接设真实值，避免 GONE→VISIBLE→GONE 抖动。
         if (masked) {
@@ -631,6 +776,18 @@ abstract class NovelFeedFragment(
 
     /** 本页卡片上一次渲染时的 [ReaderProgressStore.revision]，见 [observeReadingProgressRevision]。 */
     private var lastProgressRevision = ReaderProgressStore.revision
+
+    /** 本页卡片上一次渲染时的 [ceui.pixiv.pnr.PnrStore.marksRevision]。 */
+    private var lastPnrMarksRevision = ceui.pixiv.pnr.PnrStore.marksRevision
+
+    private fun observePnrMarksRevision() {
+        lastPnrMarksRevision = ceui.pixiv.pnr.PnrStore.marksRevision
+        ceui.pixiv.pnr.PnrStore.marksRevisionLive.observe(viewLifecycleOwner) { revision ->
+            if (revision == lastPnrMarksRevision) return@observe
+            lastPnrMarksRevision = revision
+            rebindAllNovelCards(PAYLOAD_NOVEL_PNR)
+        }
+    }
 
     /**
      * 订阅屏蔽名单的版本号，变了就给本页所有小说卡补一次 spoiler 重绑。
@@ -735,6 +892,9 @@ abstract class NovelFeedFragment(
         // 此处不再自己补一遍：这里补过之后，从阅读器 / V3 详情流收藏同一本小说时别处的列表
         // 依然不同步，而那正是把广播收进门面里要解决的问题。
         PixivActions.setNovelBookmark(novel, target)
+        if (target && ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
+            onPnrFeedbackApplied(novelId, "like", collapse = false)
+        }
         // 收藏后自动关注作者。判重也交给门面：此前这里只看 novel.user.is_followed，池里刚
         // 关注过的作者判不出来，会重复发一次关注（插画那支一直是两边都查的）。
         if (target) {
@@ -745,6 +905,69 @@ abstract class NovelFeedFragment(
 
     private fun applyNovelBookmark(novelId: Long, liked: Boolean) {
         applyNovelBookmark(feedViewModel, novelId, liked)
+    }
+
+    private fun pruneCollapsedPnrCards() {
+        val anchorId = lastClickedNovelId
+        val appCtx = context?.applicationContext
+        val hasCollapsed = feedViewModel.uiState.value.items.any {
+            it is NovelFeedItem && it.pnrCollapsedVerdict != null
+        }
+        if (!hasCollapsed) return
+        feedViewModel.mutateItems { items ->
+            val out = ArrayList<FeedItem>(items.size)
+            var changed = false
+            for (it in items) {
+                if (it is NovelFeedItem && it.pnrCollapsedVerdict != null) {
+                    val keepAsAnchor = anchorId != null && it.novel.id == anchorId &&
+                        (appCtx == null || !ceui.pixiv.pnr.PnrStore.isHiddenByFeedback(appCtx, it.novel.id))
+                    if (keepAsAnchor) {
+                        out.add(it.withPnrCollapsedVerdict(null))
+                    }
+                    changed = true
+                } else {
+                    out.add(it)
+                }
+            }
+            if (changed) out else items
+        }
+    }
+
+    /** 口味打分后即时更新当前列表状态：默认正/负向评价均原地折叠为 1~2 行提示条（带撤回）；仅收藏联动传 collapse=false 只更新 badge。 */
+    internal fun onPnrFeedbackApplied(novelId: Long, verdict: String, collapse: Boolean = true) {
+        val badgeEmoji = ceui.pixiv.pnr.PnrNovelFeedFragment.verdictLabel(verdict)
+        feedViewModel.updateItems(NovelFeedItem::class.java) { item ->
+            if (item.novel.id != novelId) {
+                item
+            } else if (collapse) {
+                item.withPnrCollapsedVerdict(verdict)
+            } else {
+                val base = item.pnrBadge?.substringBefore(" · 已评:")?.takeUnless { it.startsWith("已评:") }
+                val updated = if (base.isNullOrBlank()) "已评: $badgeEmoji" else "$base · 已评: $badgeEmoji"
+                item.withPnrState(updated, null)
+            }
+        }
+    }
+
+    /** 撤回评价：清理待同步记录并把卡片原地展开。 */
+    internal fun undoPnrFeedback(novelId: Long) {
+        val appCtx = context?.applicationContext ?: return
+        val restored = ceui.pixiv.pnr.PnrStore.undoFeedback(appCtx, novelId)
+        feedViewModel.updateItems(NovelFeedItem::class.java) { item ->
+            if (item.novel.id != novelId) {
+                item
+            } else {
+                val base = item.pnrBadge?.substringBefore(" · 已评:")?.takeUnless { it.startsWith("已评:") }
+                val nextBadge = if (restored.isNullOrBlank()) {
+                    base?.ifBlank { null }
+                } else {
+                    val emoji = ceui.pixiv.pnr.PnrNovelFeedFragment.verdictLabel(restored)
+                    if (base.isNullOrBlank()) "已评: $emoji" else "$base · 已评: $emoji"
+                }
+                item.withPnrState(nextBadge, null)
+            }
+        }
+        com.hjq.toast.Toaster.show(getString(R.string.pnr_undo_done))
     }
 
     private fun applyNovelBookmark(

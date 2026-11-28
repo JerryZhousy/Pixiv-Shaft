@@ -107,6 +107,16 @@ class ReaderBottomBar(private val binding: LayoutReaderBottomBarBinding) {
         )
     }
 
+    fun bindPnrNovel(novel: ceui.loxia.Novel?, active: Boolean) {
+        val row = binding.pnrRatingRow.root
+        if (!active || novel == null) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+        ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(row, novel, darkSurface = true)
+    }
+
     private companion object {
         // Resolution for the scroll-mode seekbar — fine enough that a 1-pixel
         // drag of the thumb still produces a meaningful jump on a long novel.

@@ -16,7 +16,11 @@ import ceui.lisa.viewmodel.UserViewModel
 import ceui.pixiv.utils.observeEvent
 import ceui.pixiv.feeds.FeedFragment
 import ceui.pixiv.ui.collection.LikeIllustFeedFragment
+import ceui.pixiv.ui.collection.LikeNovelFeedFragment
 import ceui.pixiv.ui.user.UserIllustFeedFragment
+import ceui.pixiv.ui.user.UserMangaFeedFragment
+import ceui.pixiv.ui.user.UserNovelFeedFragment
+import ceui.pixiv.ui.user.UserNovelSeriesFeedFragment
 
 class FragmentHolder : BaseFragment<FragmentHolderBinding>() {
 
@@ -41,34 +45,45 @@ class FragmentHolder : BaseFragment<FragmentHolderBinding>() {
 
     override fun initView() {
         val data = mUserViewModel.user.value ?: return
+        val uid = data.user?.id ?: 0L
 
-        val titles: Array<String>
-        val items: Array<Fragment>
+        val titleList = ArrayList<String>()
+        val itemList = ArrayList<Fragment>()
 
-        when {
-            data.user?.id == SessionManager.loggedInUid -> {
-                titles = arrayOf(getString(R.string.userTab_collection), getString(R.string.userTab_other))
-                items = arrayOf<Fragment>(
-                        LikeIllustFeedFragment.newInstance(data.user?.id ?: 0L, Params.TYPE_PUBLIC),
-                        FragmentUserRight()
-                )
+        if (uid == SessionManager.loggedInUid) {
+            titleList.add(getString(R.string.string_192))
+            itemList.add(LikeNovelFeedFragment.newInstance(uid, Params.TYPE_PUBLIC, false))
+            titleList.add(getString(R.string.string_164))
+            itemList.add(LikeIllustFeedFragment.newInstance(uid, Params.TYPE_PUBLIC))
+            titleList.add(getString(R.string.userTab_other))
+            itemList.add(FragmentUserRight())
+        } else {
+            val hasNovels = data.profile.total_novels > 0
+            val hasNovelSeries = data.profile.total_novel_series > 0
+            val hasIllusts = data.profile.total_illusts > 0
+            val hasManga = data.profile.total_manga > 0
+            if (hasNovels || (!hasIllusts && !hasManga && !hasNovelSeries)) {
+                titleList.add(getString(R.string.string_237))
+                itemList.add(UserNovelFeedFragment.newInstance(uid, false))
             }
-            data.profile.total_manga > 0 -> {
-                titles = arrayOf(getString(R.string.type_illust), getString(R.string.type_manga), getString(R.string.userTab_other))
-                items = arrayOf<Fragment>(
-                        UserIllustFeedFragment.newInstance(data.user?.id ?: 0L, false),
-                        ceui.pixiv.ui.user.UserMangaFeedFragment.newInstance(data.user?.id ?: 0L, false),
-                        FragmentUserRight()
-                )
+            if (hasNovelSeries) {
+                titleList.add(getString(R.string.string_257))
+                itemList.add(UserNovelSeriesFeedFragment.newInstance(uid, false))
             }
-            else -> {
-                titles = arrayOf(getString(R.string.type_illust), getString(R.string.userTab_other))
-                items = arrayOf<Fragment>(
-                        UserIllustFeedFragment.newInstance(data.user?.id ?: 0L, false),
-                        FragmentUserRight()
-                )
+            if (hasIllusts) {
+                titleList.add(getString(R.string.type_illust))
+                itemList.add(UserIllustFeedFragment.newInstance(uid, false))
             }
+            if (hasManga) {
+                titleList.add(getString(R.string.type_manga))
+                itemList.add(UserMangaFeedFragment.newInstance(uid, false))
+            }
+            titleList.add(getString(R.string.userTab_other))
+            itemList.add(FragmentUserRight())
         }
+
+        val titles = titleList.toTypedArray()
+        val items = itemList.toTypedArray()
         mUserViewModel.refreshEvent.observeEvent(viewLifecycleOwner) {
             if (it > 0) {
                 items.forEach { frag ->

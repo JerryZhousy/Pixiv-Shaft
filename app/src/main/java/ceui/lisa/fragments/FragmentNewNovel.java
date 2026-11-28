@@ -16,6 +16,8 @@ import ceui.lisa.activities.TemplateActivity;
 import ceui.lisa.databinding.ViewpagerWithTablayoutBinding;
 import ceui.lisa.utils.MyOnTabSelectedListener;
 import ceui.lisa.utils.Params;
+import ceui.pixiv.pnr.PnrNovelFeedFragment;
+import ceui.pixiv.pnr.PnrPrefs;
 import ceui.pixiv.ui.home.RecmdNovelFeedFragment;
 import ceui.pixiv.ui.trending.HotTagsFeedFragment;
 import ceui.pixiv.ui.navigation.TemplateRoute;
@@ -36,26 +38,33 @@ public class FragmentNewNovel extends BaseFragment<ViewpagerWithTablayoutBinding
     @Override
     public void initView() {
         final boolean hotTagsFirst = Shaft.sSettings.isRecommendHotTagsFirst();
-        final String[] TITLES = new String[]{
+        final String[] baseTitles = new String[]{
                 Shaft.getContext().getString(R.string.recommend_illust),
                 Shaft.getContext().getString(R.string.hot_tag)
         };
-        // 两个 tab 都迁到了 feeds 框架：推荐 tab（RecmdNovelFeedFragment，autoLoad 默认即时加载）、
-        // 热门标签 tab（HotTagsFeedFragment，autoLoad=false 靠 onResume 懒加载）。故 pager 改
-        // BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT，热标 tab 只有真正可见才发请求（对齐 legacy
-        // FragmentHotTag 的 userVisibleHint 语义，同 FragmentLeft 插画热标）。
-        final Fragment[] mFragments = new Fragment[]{
+        final Fragment[] baseFragments = new Fragment[]{
                 new RecmdNovelFeedFragment(),
                 HotTagsFeedFragment.newInstance(Params.TYPE_NOVEL)
         };
         if (hotTagsFirst) {
-            String title = TITLES[0];
-            TITLES[0] = TITLES[1];
-            TITLES[1] = title;
-            Fragment fragment = mFragments[0];
-            mFragments[0] = mFragments[1];
-            mFragments[1] = fragment;
+            String title = baseTitles[0];
+            baseTitles[0] = baseTitles[1];
+            baseTitles[1] = title;
+            Fragment fragment = baseFragments[0];
+            baseFragments[0] = baseFragments[1];
+            baseFragments[1] = fragment;
         }
+        final boolean pnrFirst = PnrPrefs.INSTANCE.getEnabled();
+        final String pnrTitle = Shaft.getContext().getString(R.string.pnr_tab_title);
+        final String[] TITLES = pnrFirst
+                ? new String[]{pnrTitle, baseTitles[0], baseTitles[1]}
+                : new String[]{baseTitles[0], baseTitles[1], pnrTitle};
+        final Fragment[] mFragments = pnrFirst
+                ? new Fragment[]{new PnrNovelFeedFragment(), baseFragments[0], baseFragments[1]}
+                : new Fragment[]{baseFragments[0], baseFragments[1], new PnrNovelFeedFragment()};
+        final long[] tabIds = pnrFirst
+                ? new long[]{2L, hotTagsFirst ? 1L : 0L, hotTagsFirst ? 0L : 1L}
+                : new long[]{hotTagsFirst ? 1L : 0L, hotTagsFirst ? 0L : 1L, 2L};
         baseBind.toolbarTitle.setText(R.string.type_novel);
         baseBind.toolbar.setNavigationOnClickListener(v -> finish());
         baseBind.toolbar.inflateMenu(R.menu.fragment_left);
@@ -82,7 +91,7 @@ public class FragmentNewNovel extends BaseFragment<ViewpagerWithTablayoutBinding
             // 身份跟随内容而非位置，避免改顺序后恢复出标题与内容不一致的页签。
             @Override
             public long getItemId(int position) {
-                return hotTagsFirst ? 1 - position : position;
+                return tabIds[position];
             }
 
             @NonNull

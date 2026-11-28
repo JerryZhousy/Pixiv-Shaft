@@ -66,6 +66,9 @@ class WatchLaterTabsFragment : Fragment(R.layout.viewpager_with_tablayout) {
             override fun getPageTitle(position: Int): CharSequence = getString(tabTitles[position])
         }
         binding.tabLayout.setupWithViewPager(binding.viewPager)
+        if (savedInstanceState == null) {
+            binding.viewPager.setCurrentItem(1, false)
+        }
     }
 
     private fun showActionMenu(anchor: View) {

@@ -37,14 +37,14 @@ class FragmentRecentRecommend : Fragment(R.layout.fragment_recent_recommend) {
     // 这两个是「真相」,跨配置变更/进程死亡要存。不能在 onSaveInstanceState 里读
     // binding(view 那时可能已销毁),所以类型 tab 位置用 listener 同步进字段。
     private var currentWindow: String? = null
-    private var currentTypePos: Int = 0
+    private var currentTypePos: Int = 2
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
         savedInstanceState?.let {
             currentWindow = it.getString(KEY_WINDOW)
-            currentTypePos = it.getInt(KEY_TYPE_POS, 0)
+            currentTypePos = it.getInt(KEY_TYPE_POS, 2)
         }
 
         binding.toolbar.title = " "

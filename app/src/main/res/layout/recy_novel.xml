@@ -12,6 +12,7 @@
     <!-- padding 用四向拆开写:paddingHorizontal/Vertical 是 API 26+ 属性,minSdk 24
          的 7.0/7.1 机器上会被静默忽略,条目直接顶满屏幕边。 -->
     <LinearLayout
+        android:id="@+id/novel_card_content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
@@ -231,6 +232,22 @@
                         tools:text="2026-03-09" />
                 </LinearLayout>
 
+                <!-- 上次在这个页面点击的最后一个作品锚点标记：默认 GONE，命中时显示。 -->
+                <TextView
+                    android:id="@+id/last_clicked_badge"
+                    style="@style/textMontserratMedium"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text="@string/last_clicked_marker"
+                    android:textSize="11sp"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
                 <!-- 本地阅读进度胶囊条：未读或打码态 GONE；有本地阅读记录（1–100%）时显示。 -->
                 <ceui.pixiv.ui.novel.NovelReadingProgressView
                     android:id="@+id/reading_progress"
@@ -240,6 +257,20 @@
                     android:visibility="gone"
                     app:nrp_style="ribbon"
                     tools:visibility="visible" />
+
+                <!-- 个人口味推荐得分与命中标签摘要（仅口味推荐流显示，其余页 GONE）。 -->
+                <TextView
+                    android:id="@+id/pnr_badge"
+                    style="@style/textMontserratMedium"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="?attr/colorPrimary"
+                    android:textSize="11sp"
+                    android:visibility="gone"
+                    tools:text="★ 89% · 强推 · 命中: 奇幻, 战斗" />
             </LinearLayout>
         </LinearLayout>
 
@@ -251,6 +282,75 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             app:flexWrap="wrap" />
+
+        <!-- 口味推荐四档快捷打分条（仅「口味推荐」页显示，其余列表 GONE）。 -->
+        <include
+            android:id="@+id/pnr_rating_row"
+            layout="@layout/view_pnr_rating_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" />
+    </LinearLayout>
+
+    <!-- 负向评价后原地折叠为 1~2 行提示条：标题 + 评价 + 撤回按钮 -->
+    <LinearLayout
+        android:id="@+id/pnr_collapsed_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/pnr_collapsed_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/v3_text_2"
+                android:textSize="13sp"
+                tools:text="作品标题" />
+
+            <TextView
+                android:id="@+id/pnr_collapsed_verdict"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:alpha="0.8"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/v3_text_2"
+                android:textSize="11sp"
+                tools:text="已评：👎 不喜欢" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/pnr_collapsed_undo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_v3_chip"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:text="@string/pnr_undo_feedback"
+            android:textColor="@color/v3_text_1"
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- Telegram spoiler 粒子层（整条目遮盖式模糊）。盖满整条目；平铺无圆角。

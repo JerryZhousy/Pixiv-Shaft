@@ -64,5 +64,6 @@ public class FragmentNew extends BaseFragment<ViewpagerWithTablayoutBinding> {
         baseBind.tabLayout.setupWithViewPager(baseBind.viewPager);
         MyOnTabSelectedListener listener = new MyOnTabSelectedListener(mFragments);
         baseBind.tabLayout.addOnTabSelectedListener(listener);
+        baseBind.viewPager.setCurrentItem(2, false);
     }
 }

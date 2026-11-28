@@ -59,8 +59,8 @@ public class SearchActivity extends BaseActivity<FragmentNewSearchBinding> {
     private final Fragment[] allPages = new Fragment[]{null, null, null};
     private String keyWord = "";
     private SearchModel searchModel;
-    private int index = 0;
-    private int mPosition = 0;
+    private int index = 1;
+    private int mPosition = 1;
     private long mExitTime;
     private final java.util.List<String> committedTags = new java.util.ArrayList<>();
     /** 最近一次真正发起搜索的关键字；置顶时只有它与 chip 行一致，插画 tab 的结果才能当预览图。 */
@@ -76,7 +76,7 @@ public class SearchActivity extends BaseActivity<FragmentNewSearchBinding> {
     @Override
     protected void initBundle(Bundle bundle) {
         keyWord = bundle.getString(Params.KEY_WORD);
-        index = bundle.getInt(Params.INDEX);
+        index = bundle.getInt(Params.INDEX, 1);
     }
 
     /**

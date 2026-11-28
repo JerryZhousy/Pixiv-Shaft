@@ -18,7 +18,7 @@ import ceui.lisa.databinding.FragmentLeftBinding
 import ceui.lisa.databinding.FragmentSettingsAppearanceBinding
 import ceui.lisa.databinding.ViewpagerWithTablayoutBinding
 import ceui.lisa.utils.Settings
-import ceui.pixiv.ui.home.RecmdIllustFeedFragment
+import ceui.pixiv.pnr.PnrNovelFeedFragment
 import ceui.pixiv.ui.home.RecmdNovelFeedFragment
 import ceui.pixiv.ui.trending.HotTagsFeedFragment
 import com.google.gson.Gson
@@ -91,18 +91,18 @@ class RecommendPageOrderTest {
                         pager = binding.viewPager
                     }
                     val adapter = pager.adapter as FragmentPagerAdapter
-                    // 每日推荐独立放在发现页，插画与小说都只保留推荐 / 热门标签。
-                    assertEquals(2, adapter.count)
+                    // 首页推荐（FragmentLeft）与小说推荐（FragmentNewNovel）均以小说为主，保留推荐 / 热门标签 / 口味推荐 3 个 tab。
+                    assertEquals(3, adapter.count)
                     for (position in 0..1) {
                         val isTags = (position == 0) == tagsFirst
                         assertEquals(context.getString(if (isTags) R.string.hot_tag else R.string.recommend_illust),
                             adapter.getPageTitle(position))
                         val expectedType = if (isTags) HotTagsFeedFragment::class.java
-                            else if (novel) RecmdNovelFeedFragment::class.java else RecmdIllustFeedFragment::class.java
+                            else RecmdNovelFeedFragment::class.java
                         assertEquals(expectedType, adapter.getItem(position).javaClass)
 
                         // FragmentPagerAdapter restores fragments using the historical content IDs
-                        // (works=0, tags=1), independent of their new positions.
+                        // (works=0, tags=1, pnr=2), independent of their new positions.
                         val restored = Fragment()
                         val contentId = if (isTags) 1L else 0L
                         host.childFragmentManager.beginTransaction()
@@ -112,6 +112,8 @@ class RecommendPageOrderTest {
                         adapter.finishUpdate(pager)
                         assertSame("Refresh/reselect must use the restored instance", restored, adapter.getItem(position))
                     }
+                    assertEquals(context.getString(R.string.pnr_tab_title), adapter.getPageTitle(2))
+                    assertEquals(PnrNovelFeedFragment::class.java, adapter.getItem(2).javaClass)
                     activity.supportFragmentManager.beginTransaction().remove(host).commitNow()
                 }
             }

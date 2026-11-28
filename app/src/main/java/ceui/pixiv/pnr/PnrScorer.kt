@@ -28,6 +28,16 @@ data class PnrFlagSpec(
     val coef: Double,
 )
 
+data class PnrTitleEncoderSpec(
+    val model: String,
+    val dim: Int,
+    val maxLen: Int,
+    val modelSha256: String,
+    val vocabSha256: String,
+    val modelSize: Long,
+    val vocabSize: Long,
+)
+
 data class PnrTower(
     val intercept: Double,
     val tags: Map<String, Pair<Double, Double>>,
@@ -35,6 +45,7 @@ data class PnrTower(
     val authorOnehot: Map<String, Double>,
     val numeric: List<PnrNumericSpec>,
     val flags: List<PnrFlagSpec>,
+    val titleEmb: FloatArray = FloatArray(0),
 )
 
 data class PnrCombiner(
@@ -109,13 +120,22 @@ class PnrWeights(
     val quality: PnrTower?,
     val taste: PnrTower?,
     val single: PnrTower?,
+    val titleEncoder: PnrTitleEncoderSpec? = null,
 ) {
     private val blockedTagSet: Set<String> = rules.blockedTags.toSet()
+
+    val usesTitleEmbedding: Boolean
+        get() = titleEncoder != null && (
+            (taste?.titleEmb?.isNotEmpty() == true) ||
+                (single?.titleEmb?.isNotEmpty() == true) ||
+                (quality?.titleEmb?.isNotEmpty() == true)
+            )
 
     fun score(
         novel: PnrNovelInput,
         extraBlockedTags: Set<String> = emptySet(),
         topK: Int = 3,
+        titleEmbedding: FloatArray? = null,
     ): PnrScoreResult {
         val expanded = expandTags(novel.rawTags)
         val contentTags = expanded.filter { isContentTag(it) }
@@ -124,8 +144,8 @@ class PnrWeights(
         val feats = extractFeatures(novel, expanded, contentTags, uidStr)
 
         val (rawProb, tagContribs) = if (modelType == "two_tower" && combiner != null && quality != null && taste != null) {
-            val (pq, _) = scoreTower(quality, feats, contentTags, pairTokens, uidStr)
-            val (pt, contribs) = scoreTower(taste, feats, contentTags, pairTokens, uidStr)
+            val (pq, _) = scoreTower(quality, feats, contentTags, pairTokens, uidStr, titleEmbedding)
+            val (pt, contribs) = scoreTower(taste, feats, contentTags, pairTokens, uidStr, titleEmbedding)
             var lq = logit(pq)
             var lt = logit(pt)
             if (combiner.logitCap > 0.0) {
@@ -137,7 +157,7 @@ class PnrWeights(
         } else {
             val tower = single ?: taste ?: quality
                 ?: return PnrScoreResult(0.5, 0.5, 50, emptyList(), emptyList(), emptyList(), emptyList(), contentTags, expanded)
-            scoreTower(tower, feats, contentTags, pairTokens, uidStr)
+            scoreTower(tower, feats, contentTags, pairTokens, uidStr, titleEmbedding)
         }
 
         val tagSet = expanded.toSet()
@@ -261,6 +281,7 @@ class PnrWeights(
         contentTags: List<String>,
         pairTokens: List<String>,
         uidStr: String,
+        titleEmbedding: FloatArray? = null,
     ): Pair<Double, Map<String, Double>> {
         var z = tower.intercept
         val (tagSum, tagContribs) = scoreTfidf(contentTags, tower.tags)
@@ -281,6 +302,13 @@ class PnrWeights(
         }
         for (item in tower.flags) {
             z += (feats[item.col] ?: 0.0) * item.coef
+        }
+        if (tower.titleEmb.isNotEmpty() && titleEmbedding != null && titleEmbedding.size == tower.titleEmb.size) {
+            var dot = 0.0
+            for (i in tower.titleEmb.indices) {
+                dot += titleEmbedding[i].toDouble() * tower.titleEmb[i].toDouble()
+            }
+            z += dot
         }
         return sigmoid(z) to tagContribs
     }
@@ -595,6 +623,17 @@ class PnrWeights(
             val quality = root.optJSONObject("quality")?.let { parseTower(it) }
             val taste = root.optJSONObject("taste")?.let { parseTower(it) }
             val single = root.optJSONObject("single")?.let { parseTower(it) }
+            val titleEncoder = root.optJSONObject("title_encoder")?.let { te ->
+                PnrTitleEncoderSpec(
+                    model = te.optString("model", "bge-small-zh-v1.5"),
+                    dim = te.optInt("dim", 512),
+                    maxLen = te.optInt("max_len", 64),
+                    modelSha256 = te.optString("model_sha256", ""),
+                    vocabSha256 = te.optString("vocab_sha256", ""),
+                    modelSize = te.optLong("model_size", 0L),
+                    vocabSize = te.optLong("vocab_size", 0L),
+                )
+            }
 
             return PnrWeights(
                 schema = schema,
@@ -611,6 +650,7 @@ class PnrWeights(
                 quality = quality,
                 taste = taste,
                 single = single,
+                titleEncoder = titleEncoder,
             )
         }
 
@@ -639,6 +679,12 @@ class PnrWeights(
                     flags.add(PnrFlagSpec(col = it.getString("col"), coef = it.getDouble("coef")))
                 }
             }
+            val teArr = obj.optJSONArray("title_emb")
+            val titleEmb = if (teArr != null && teArr.length() > 0) {
+                FloatArray(teArr.length()) { idx -> teArr.getDouble(idx).toFloat() }
+            } else {
+                FloatArray(0)
+            }
             return PnrTower(
                 intercept = obj.getDouble("intercept"),
                 tags = parseTfidfMap(obj.optJSONObject("tags")),
@@ -646,6 +692,7 @@ class PnrWeights(
                 authorOnehot = jsonObjToDoubleMap(obj.optJSONObject("author_onehot")),
                 numeric = numeric,
                 flags = flags,
+                titleEmb = titleEmb,
             )
         }
 

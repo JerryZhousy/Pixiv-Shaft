@@ -308,7 +308,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 }
             }
 
-            val scored = ArrayList<PnrScoredEntry>()
+            val pendingInputs = ArrayList<Triple<Novel, PnrNovelInput, Boolean>>()
             for (n in unique) {
                 val base = if (fromCache) {
                     val pooled = ObjectPool.get<Novel>(n.id).value
@@ -344,7 +344,25 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 ) {
                     continue
                 }
-                val rawRes = weights.score(input, extraBlocked)
+                pendingInputs.add(Triple(effective, input, isFollowed))
+            }
+
+            val titleVecs = if (weights.usesTitleEmbedding && pendingInputs.isNotEmpty()) {
+                val te = weights.titleEncoder
+                PnrTitleEmbedder.embedBatch(
+                    appCtx,
+                    pendingInputs.map { it.second.title },
+                    maxLen = te?.maxLen ?: BertWordPieceTokenizer.DEFAULT_MAX_LEN,
+                    dim = te?.dim ?: 512,
+                )
+            } else {
+                emptyMap()
+            }
+
+            val scored = ArrayList<PnrScoredEntry>(pendingInputs.size)
+            for ((effective, input, isFollowed) in pendingInputs) {
+                val tVec = if (titleVecs.isNotEmpty()) titleVecs[input.title.trim()] else null
+                val rawRes = weights.score(input, extraBlocked, titleEmbedding = tVec)
                 if (rawRes.blockedBy.isNotEmpty()) continue
 
                 if (!isFollowed && !weights.shouldKeep(input, extraBlocked)) continue

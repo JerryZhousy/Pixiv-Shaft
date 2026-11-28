@@ -12,6 +12,7 @@ data class PnrSyncSummary(
     val weightsUpdated: Boolean,
     val weightsRevision: String,
     val pendingRemaining: Int,
+    val titleEncoderUpdated: Boolean = false,
 )
 
 /**
@@ -67,6 +68,7 @@ object PnrSyncManager {
             (ping.weightsRevision.isNotEmpty() && ping.weightsRevision != localWeights.revision)
 
         var activeRevision = localWeights?.revision.orEmpty()
+        var activeWeights = localWeights
         if (needDownload) {
             try {
                 val raw = PnrSyncClient.fetchWeights(ping.baseUrl, config.password)
@@ -75,6 +77,7 @@ object PnrSyncManager {
                 PnrPrefs.modelTrainedAt = parsed.trainedAt
                 PnrPrefs.weightsUpdatedAt = System.currentTimeMillis()
                 activeRevision = parsed.revision
+                activeWeights = parsed
                 weightsUpdated = true
             } catch (e: PnrHttpException) {
                 if (e.code == 404 && !forceWeights) {
@@ -85,9 +88,36 @@ object PnrSyncManager {
             }
         }
 
+        var titleEncoderUpdated = false
+        val teSpec = activeWeights?.titleEncoder
+        if (teSpec != null && !PnrTitleEmbedder.isReady(appCtx, teSpec)) {
+            runCatching {
+                val vSha = PnrSyncClient.downloadTitleEncoderFile(
+                    ping.baseUrl,
+                    config.password,
+                    "/api/model/title_encoder/vocab",
+                    PnrTitleEmbedder.vocabFile(appCtx),
+                    teSpec.vocabSha256,
+                )
+                val mSha = PnrSyncClient.downloadTitleEncoderFile(
+                    ping.baseUrl,
+                    config.password,
+                    "/api/model/title_encoder/model",
+                    PnrTitleEmbedder.modelFile(appCtx),
+                    teSpec.modelSha256,
+                )
+                PnrTitleEmbedder.writeMeta(appCtx, mSha, vSha)
+                PnrTitleEmbedder.resetSession()
+                titleEncoderUpdated = true
+            }.onFailure { e ->
+                Timber.tag("PNR").w(e, "Title encoder sync skipped")
+            }
+        }
+
         val remaining = PnrStore.pendingCount(appCtx)
         val msg = buildString {
             append(if (weightsUpdated) "已更新权重" else "权重已是最新")
+            if (titleEncoderUpdated) append(" · 已更新标题模型")
             if (totalApplied > 0) append(" · 回传 $totalApplied 条")
             if (remaining > 0) append(" · 待回传 $remaining 条")
         }
@@ -99,6 +129,7 @@ object PnrSyncManager {
             weightsUpdated = weightsUpdated,
             weightsRevision = activeRevision,
             pendingRemaining = remaining,
+            titleEncoderUpdated = titleEncoderUpdated,
         )
     }
 

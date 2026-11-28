@@ -192,6 +192,16 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                     append("\n")
                     append(getString(R.string.pnr_status_auc, String.format(Locale.US, "%.3f", auc)))
                 }
+                weights.titleEncoder?.let { te ->
+                    append("\n")
+                    append(
+                        if (PnrTitleEmbedder.isReady(ctx, te)) {
+                            getString(R.string.pnr_status_title_encoder_ready, te.model)
+                        } else {
+                            getString(R.string.pnr_status_title_encoder_missing, te.model)
+                        }
+                    )
+                }
             }
             append("\n")
             append(getString(R.string.pnr_status_pending, pending))

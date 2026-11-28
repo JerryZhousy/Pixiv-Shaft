@@ -6,7 +6,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class PnrPingResult(
@@ -14,6 +17,8 @@ data class PnrPingResult(
     val revision: String,
     val modelTrainedAt: String,
     val weightsRevision: String,
+    val titleEncoderReady: Boolean = false,
+    val titleEncoderSha256: String = "",
 )
 
 data class PnrPushResult(
@@ -61,6 +66,8 @@ object PnrSyncClient {
                 revision = obj.optString("revision", ""),
                 modelTrainedAt = if (obj.isNull("model_trained_at")) "" else obj.optString("model_trained_at", ""),
                 weightsRevision = if (obj.isNull("weights_revision")) "" else obj.optString("weights_revision", ""),
+                titleEncoderReady = obj.optBoolean("title_encoder_ready", false),
+                titleEncoderSha256 = if (obj.isNull("title_encoder_sha256")) "" else obj.optString("title_encoder_sha256", ""),
             )
         }
     }
@@ -77,6 +84,59 @@ object PnrSyncClient {
                 throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
             }
             return body
+        }
+    }
+
+    fun downloadTitleEncoderFile(
+        baseUrl: String,
+        password: String,
+        path: String,
+        destFile: File,
+        expectedSha256: String = "",
+    ): String {
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}$path")
+            .header("X-PNR-Password", password)
+            .get()
+            .build()
+        val parent = destFile.parentFile ?: throw IOException("invalid dest path")
+        if (!parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${destFile.name}.tmp")
+        try {
+            val sha = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    throw PnrHttpException(resp.code, parseError(err, "HTTP ${resp.code}"))
+                }
+                val body = resp.body ?: throw IOException("empty response body")
+                val md = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(65536)
+                var total = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            md.update(buf, 0, n)
+                            output.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                }
+                if (total <= 0L) throw IOException("downloaded empty file: $path")
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (expectedSha256.isNotEmpty() && sha != expectedSha256) {
+                throw IOException("SHA-256 mismatch for $path")
+            }
+            if (!tmp.renameTo(destFile)) {
+                tmp.copyTo(destFile, overwrite = true)
+                tmp.delete()
+            }
+            return sha
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
         }
     }
 

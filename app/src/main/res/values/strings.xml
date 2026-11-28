@@ -4111,6 +4111,8 @@
     <string name="pnr_status_no_weights" translatable="false">尚未同步模型权重（请先在电脑运行 train.py 并启动 server.py）</string>
     <string name="pnr_status_weights_ready" translatable="false">已同步权重：%1$s（%2$s）</string>
     <string name="pnr_status_auc" translatable="false">时间切分 AUC：%1$s</string>
+    <string name="pnr_status_title_encoder_ready" translatable="false">标题语义模型：已就绪（%1$s）</string>
+    <string name="pnr_status_title_encoder_missing" translatable="false">标题语义模型：未下载（同步时将自动拉取 %1$s）</string>
     <string name="pnr_status_pending" translatable="false">待回传操作队列：%1$d 条</string>
     <string name="pnr_status_last_ok" translatable="false">上次同步：%1$s · %2$s</string>
     <string name="pnr_status_last_fail" translatable="false">上次同步：%1$s · 失败（%2$s）</string>

@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import ceui.lisa.R
@@ -75,8 +76,13 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
     private var saveName: String? = null
     private val viewModel by
         viewModels<ToggleToolnarViewModel>(ownerProducer = { requireActivity() })
+    // Bind directly to the host activity's Application rather than defaultViewModelProviderFactory,
+    // avoiding AndroidViewModelFactory's static singleton caching a stale Application across tests.
     private val translationViewModel by
-        viewModels<ImageTranslationViewModel>(ownerProducer = { requireActivity() })
+        viewModels<ImageTranslationViewModel>(
+            ownerProducer = { requireActivity() },
+            factoryProducer = { ViewModelProvider.AndroidViewModelFactory(requireActivity().application) },
+        )
     private var isAnimated: Boolean = false
     private var isScaleMax: Boolean = false
 

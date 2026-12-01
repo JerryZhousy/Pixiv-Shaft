@@ -1,6 +1,5 @@
 package ceui.lisa.fragments
 
-import android.app.Application
 import android.content.Context
 import android.os.Looper
 import android.view.View
@@ -39,8 +38,14 @@ import java.util.concurrent.Executors
  * `IllegalStateException: Cannot access database on the main thread`。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+@Config(sdk = [35], application = FragmentSearchAsyncHistoryTest.TestApplication::class)
 class FragmentSearchAsyncHistoryTest {
+
+    // AndroidViewModelFactory.getInstance() caches the first Application per Robolectric SDK sandbox.
+    // Use a Shaft subclass so subsequent tests creating AndroidViewModels can still cast to ServicesProvider.
+    class TestApplication : Shaft() {
+        override fun onCreate() = Unit
+    }
 
     private var prevSettings: Settings? = null
     private var prevContext: Context? = null

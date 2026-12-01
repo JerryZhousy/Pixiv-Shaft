@@ -6,6 +6,7 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
@@ -87,7 +88,9 @@ class DiscoveryFeedFragment : IllustFeedFragment(R.layout.fragment_toolbar_feed)
     override fun poolableBeansOf(item: FeedItem): List<Illust> = emptyList()
 
     /** 候选池在库总数归 VM（数据不塞 Fragment），旋转 / 视图重建后不重查。 */
-    private val countViewModel: DiscoveryPoolCountViewModel by viewModels()
+    private val countViewModel: DiscoveryPoolCountViewModel by viewModels(
+        factoryProducer = { ViewModelProvider.AndroidViewModelFactory(requireActivity().application) },
+    )
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)

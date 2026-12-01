@@ -4121,9 +4121,20 @@
     <string name="pnr_block_tag_entry" translatable="false">🏷 屏蔽标签并同步推荐器</string>
     <string name="pnr_block_tag_item" translatable="false">屏蔽 #%1$s</string>
     <string name="pnr_block_tag_done" translatable="false">已屏蔽标签 #%1$s 并加入回传队列</string>
+    <string name="pnr_unblock_tag_done" translatable="false">已取消屏蔽 #%1$s 并加入回传队列</string>
     <string name="pnr_undo_feedback" translatable="false">撤回</string>
     <string name="pnr_collapsed_verdict_fmt" translatable="false">已评：%1$s</string>
     <string name="pnr_undo_done" translatable="false">已撤回评价</string>
     <string name="pnr_source_all" translatable="false">全部</string>
+    <string name="pnr_btn_retrain_remote" translatable="false">远程重训模型</string>
+    <string name="pnr_retrain_started" translatable="false">已通知电脑端开始重训，完成后将自动同步权重</string>
+    <string name="pnr_retrain_done" translatable="false">电脑端重训完成，已拉取最新权重</string>
+    <string name="pnr_retrain_running" translatable="false">电脑端任务进行中：%1$s</string>
+    <string name="pnr_profile_section" translatable="false">口味画像与屏蔽规则</string>
+    <string name="pnr_profile_empty" translatable="false">尚未同步权重，无法展示个人口味画像</string>
+    <string name="pnr_btn_manage_blocked" translatable="false">管理屏蔽标签 (%1$d)</string>
+    <string name="pnr_btn_add_blocked" translatable="false">新增屏蔽规则</string>
+    <string name="pnr_add_blocked_hint" translatable="false">输入标签或通配符，例如 ntr、*兽人*</string>
+    <string name="pnr_blocked_empty" translatable="false">当前没有生效的屏蔽标签规则</string>
     <string name="last_clicked_marker" translatable="false">📍 上次点击</string>
 </resources>

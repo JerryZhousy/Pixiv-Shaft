@@ -33,6 +33,20 @@ data class PnrRemoteCandidate(
     val score: Double? = null,
 )
 
+data class PnrRemoteState(
+    val marks: Map<Long, String>,
+    val labeledIds: List<Long>,
+    val blockedTags: List<String>,
+)
+
+data class PnrRetrainStatus(
+    val status: String,
+    val step: String,
+    val message: String,
+    val revision: String,
+    val alreadyRunning: Boolean = false,
+)
+
 class PnrHttpException(
     val code: Int,
     message: String,
@@ -53,12 +67,20 @@ object PnrSyncClient {
             .build()
     }
 
+    /** 局域网存活探测专用短超时客户端，避免电脑离线时拖慢候选地址轮询。 */
+    private val pingClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(1000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     fun ping(baseUrl: String): PnrPingResult {
         val req = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/sync/ping")
             .get()
             .build()
-        client.newCall(req).execute().use { resp ->
+        pingClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
@@ -228,6 +250,108 @@ object PnrSyncClient {
                 out.add(PnrRemoteCandidate(novel = novel, source = src, score = score))
             }
             return out
+        }
+    }
+
+    fun fetchState(
+        baseUrl: String,
+        password: String,
+        limit: Int = 5000,
+    ): PnrRemoteState? {
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/sync/state?limit=$limit")
+            .header("X-PNR-Password", password)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (resp.code == 404) return null
+            if (!resp.isSuccessful) {
+                throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
+            }
+            val obj = JSONObject(body)
+            val marksObj = obj.optJSONObject("marks")
+            val marks = HashMap<Long, String>()
+            if (marksObj != null) {
+                val keys = marksObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val id = k.toLongOrNull() ?: continue
+                    val v = marksObj.optString(k).trim()
+                    if (id > 0L && v.isNotEmpty()) marks[id] = v
+                }
+            }
+            val labArr = obj.optJSONArray("labeled_ids")
+            val labeledIds = ArrayList<Long>(labArr?.length() ?: 0)
+            if (labArr != null) {
+                for (i in 0 until labArr.length()) {
+                    val id = labArr.optLong(i, 0L)
+                    if (id > 0L) labeledIds.add(id)
+                }
+            }
+            val blkArr = obj.optJSONArray("blocked_tags")
+            val blocked = ArrayList<String>(blkArr?.length() ?: 0)
+            if (blkArr != null) {
+                for (i in 0 until blkArr.length()) {
+                    val t = blkArr.optString(i).trim()
+                    if (t.isNotEmpty()) blocked.add(t)
+                }
+            }
+            return PnrRemoteState(marks = marks, labeledIds = labeledIds, blockedTags = blocked)
+        }
+    }
+
+    fun triggerRetrain(
+        baseUrl: String,
+        password: String,
+        collect: Boolean = true,
+        tune: Boolean = true,
+        train: Boolean = true,
+    ): PnrRetrainStatus {
+        val payload = JSONObject().apply {
+            put("collect", collect)
+            put("tune", tune)
+            put("train", train)
+        }.toString()
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/admin/retrain")
+            .header("X-PNR-Password", password)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
+            }
+            val obj = JSONObject(body)
+            return PnrRetrainStatus(
+                status = obj.optString("status", "running"),
+                step = obj.optString("step", ""),
+                message = obj.optString("message", ""),
+                revision = obj.optString("revision", ""),
+                alreadyRunning = obj.optBoolean("already_running", false),
+            )
+        }
+    }
+
+    fun fetchRetrainStatus(baseUrl: String, password: String): PnrRetrainStatus {
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/admin/retrain/status")
+            .header("X-PNR-Password", password)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw PnrHttpException(resp.code, parseError(body, "HTTP ${resp.code}"))
+            }
+            val obj = JSONObject(body)
+            return PnrRetrainStatus(
+                status = obj.optString("status", "idle"),
+                step = obj.optString("step", ""),
+                message = obj.optString("message", ""),
+                revision = obj.optString("revision", ""),
+            )
         }
     }
 

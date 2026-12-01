@@ -692,6 +692,9 @@ class PnrCandidateFetcher(
             ) {
                 return true
             }
+            if (!weights.meetsMinTextLength(input)) {
+                return true
+            }
             return false
         }
     }

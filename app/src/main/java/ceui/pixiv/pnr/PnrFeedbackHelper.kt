@@ -120,14 +120,18 @@ object PnrFeedbackHelper {
     private fun showBlockTagMenu(fragment: Fragment, tags: List<String>) {
         val ctx = fragment.requireContext()
         val appCtx = ctx.applicationContext
-        val alreadyBlocked = PnrStore.extraBlockedTags(appCtx) +
-            (PnrStore.getWeights(appCtx)?.rules?.blockedTags.orEmpty())
+        val activeBlocked = PnrStore.effectiveBlockedTags(appCtx)
         fragment.showV3Menu("PnrBlockTagMenu") {
             for (tag in tags.take(15)) {
-                val blocked = tag in alreadyBlocked
-                val label = if (blocked) "$tag（已屏蔽）" else ctx.getString(R.string.pnr_block_tag_item, tag)
+                val blocked = PnrWeights.matchesAnyBlockedRule(tag, activeBlocked)
+                val label = if (blocked) "$tag（已屏蔽 · 点击取消）" else ctx.getString(R.string.pnr_block_tag_item, tag)
                 item(label, R.drawable.ic_not_interested_black_24dp) {
-                    if (!blocked) {
+                    if (blocked) {
+                        val exactMatches = activeBlocked.filter { PnrWeights.matchesBlockedRule(tag, it) }
+                        val toRemove = if (exactMatches.isNotEmpty()) exactMatches else listOf(tag)
+                        PnrStore.enqueueTagBlock(appCtx, remove = toRemove)
+                        Toaster.show(ctx.getString(R.string.pnr_unblock_tag_done, toRemove.joinToString(", ")))
+                    } else {
                         PnrStore.enqueueTagBlock(appCtx, add = listOf(tag))
                         Toaster.show(ctx.getString(R.string.pnr_block_tag_done, tag))
                     }

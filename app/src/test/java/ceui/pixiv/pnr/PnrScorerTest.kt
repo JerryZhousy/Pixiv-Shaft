@@ -127,4 +127,101 @@ class PnrScorerTest {
         val negRes = weights.score(input, titleEmbedding = floatArrayOf(0.0f, 1.0f, 0.0f, 0.0f))
         assertTrue("negative title embedding should lower score", negRes.rawScore < baseRes.rawScore)
     }
+
+    @Test
+    fun `blocklist wildcard case-insensitive matching and order-independent tierFor`() {
+        assertTrue(PnrWeights.matchesBlockedRule("NTR", "ntr"))
+        assertTrue(PnrWeights.matchesBlockedRule("兽人小说控", "*兽人*"))
+        assertTrue(PnrWeights.matchesBlockedRule("兽人向", "兽人*"))
+        assertTrue(PnrWeights.matchesBlockedRule("暗黑NTR", "*ntr"))
+        assertFalse(PnrWeights.matchesBlockedRule("奇幻", "*"))
+        assertFalse(PnrWeights.matchesBlockedRule("纯爱", "*兽人*"))
+        assertEquals(
+            listOf("ntr", "*兽人*"),
+            PnrWeights.matchedBlockedRules(listOf("NTR", "兽人系", "纯爱"), listOf("ntr", "*兽人*")),
+        )
+
+        // MMR 重排后的分数序列并非严格降序，tierFor 仍应按真实排名给出相同分档
+        val unsortedScores = listOf(0.95, 0.50, 0.90, 0.20, 0.85, 0.10, 0.70, 0.60, 0.30, 0.40)
+        assertEquals("强推", PnrWeights.tierFor(0.95, unsortedScores))
+        assertEquals("强推", PnrWeights.tierFor(0.90, unsortedScores))
+        assertEquals("可看", PnrWeights.tierFor(0.70, unsortedScores))
+        assertEquals("略过", PnrWeights.tierFor(0.20, unsortedScores))
+    }
+
+    @Test
+    fun `tag aliases and series title embedding text align with python contract`() {
+        val raw = javaClass.classLoader!!.getResourceAsStream("pnr_golden.json")!!
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val root = JSONObject(raw)
+        val wObj = root.getJSONObject("weights")
+        wObj.getJSONObject("rules").put(
+            "tag_aliases",
+            JSONObject().put("異世界", "异世界"),
+        )
+        wObj.put(
+            "title_encoder",
+            JSONObject().apply {
+                put("model", "bge-small-zh-v1.5")
+                put("dim", 4)
+                put("max_len", 64)
+                put("include_series", true)
+            },
+        )
+        val weights = PnrWeights.fromJson(wObj.toString())
+
+        val inputCanon = PnrNovelInput(
+            id = 1L,
+            title = "第三章",
+            caption = "中文简介",
+            userId = 10L,
+            userName = "作者",
+            rawTags = listOf("异世界"),
+            textLength = 3000,
+            totalBookmarks = 100,
+            totalView = 1000,
+            isSeries = true,
+            seriesId = 99L,
+            seriesTitle = "魔导物语",
+            isBookmarked = false,
+        )
+        val inputAlias = inputCanon.copy(rawTags = listOf("異世界"))
+        assertEquals(weights.score(inputCanon).rawScore, weights.score(inputAlias).rawScore, 1e-9)
+        assertEquals("魔导物语 第三章", weights.titleTextForEmbedding(inputCanon))
+        assertEquals(
+            "魔导物语 第三章",
+            weights.titleTextForEmbedding(inputCanon.copy(title = "魔导物语 第三章")),
+        )
+    }
+
+    @Test
+    fun `taste feed enforces 500 char minimum word count floor for both single and series`() {
+        val raw = javaClass.classLoader!!.getResourceAsStream("pnr_golden.json")!!
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val wObj = JSONObject(raw).getJSONObject("weights")
+        wObj.getJSONObject("rules").put("min_text_length", 1000)
+        wObj.getJSONObject("rules").put("min_text_length_series", 0)
+        val weights = PnrWeights.fromJson(wObj.toString())
+
+        val base = PnrNovelInput(
+            id = 10L,
+            title = "中文作品",
+            caption = "中文简介",
+            userId = 1L,
+            userName = "作者",
+            rawTags = listOf("异世界"),
+            textLength = 499,
+            totalBookmarks = 10,
+            totalView = 100,
+            isSeries = true,
+            seriesId = 99L,
+            seriesTitle = "某系列",
+            isBookmarked = false,
+        )
+        assertFalse("系列章节不足 500 字应被过滤", weights.meetsMinTextLength(base))
+        assertFalse("系列章节不足 500 字 shouldKeep 应为 false", weights.shouldKeep(base))
+        assertTrue("系列章节恰好 500 字应保留", weights.meetsMinTextLength(base.copy(textLength = 500)))
+        assertTrue("字数未知(0)不误杀", weights.meetsMinTextLength(base.copy(textLength = 0)))
+        assertFalse("单篇 800 字低于配置的 1000 字仍被过滤", weights.meetsMinTextLength(base.copy(isSeries = false, textLength = 800)))
+    }
 }

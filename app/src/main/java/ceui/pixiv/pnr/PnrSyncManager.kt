@@ -108,11 +108,25 @@ object PnrSyncManager {
                     teSpec.modelSha256,
                 )
                 PnrTitleEmbedder.writeMeta(appCtx, mSha, vSha)
-                PnrTitleEmbedder.resetSession()
+                PnrTitleEmbedder.resetSession(appCtx)
                 titleEncoderUpdated = true
             }.onFailure { e ->
                 Timber.tag("PNR").w(e, "Title encoder sync skipped")
             }
+        }
+
+        // 双向状态对账：拉回电脑端显式评价与近期已标注 ID，清理已在电脑收藏/处理过的候选
+        runCatching {
+            val remoteState = PnrSyncClient.fetchState(ping.baseUrl, config.password)
+            if (remoteState != null) {
+                PnrStore.reconcileRemoteState(
+                    appCtx,
+                    remoteMarks = remoteState.marks,
+                    remoteLabeledIds = remoteState.labeledIds,
+                )
+            }
+        }.onFailure { e ->
+            Timber.tag("PNR").d("Remote state reconcile skipped: %s", e.message)
         }
 
         var candidatesFetched = 0
@@ -166,6 +180,26 @@ object PnrSyncManager {
             titleEncoderUpdated = titleEncoderUpdated,
             candidatesFetched = candidatesFetched,
         )
+    }
+
+    suspend fun triggerRemoteRetrain(
+        config: PnrConfig = PnrPrefs.load(),
+        collect: Boolean = true,
+        tune: Boolean = true,
+        train: Boolean = true,
+    ): Pair<String, PnrRetrainStatus> = withContext(Dispatchers.IO) {
+        if (!config.isConfigured) throw IOException("请先配置电脑端地址与登录密码")
+        val ping = findReachable(config.candidates)
+        ping.baseUrl to PnrSyncClient.triggerRetrain(
+            ping.baseUrl, config.password, collect = collect, tune = tune, train = train
+        )
+    }
+
+    suspend fun pollRemoteRetrainStatus(
+        baseUrl: String,
+        password: String,
+    ): PnrRetrainStatus = withContext(Dispatchers.IO) {
+        PnrSyncClient.fetchRetrainStatus(baseUrl, password)
     }
 
     /** 静默尽最大努力同步（不在家/电脑关机时快速失败，不打扰浏览）。 */

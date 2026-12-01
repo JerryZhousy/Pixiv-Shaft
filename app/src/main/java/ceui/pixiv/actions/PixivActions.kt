@@ -477,8 +477,13 @@ object PixivActions {
         restrict: String = defaultBookmarkRestrict(),
     ) {
         if (novel.is_bookmarked == bookmark) return
-        // 先写入本地口味评价「喜欢」，使紧随其后的 ObjectPool 通知能当帧高亮 👍 喜欢按钮
-        if (bookmark) autoRateNovelLiked(novel)
+        // 先写入本地口味评价「喜欢」，使紧随其后的 ObjectPool 通知能当帧高亮 👍 喜欢按钮；
+        // 取消收藏时若当前为「喜欢」标记则同步撤回，避免误点收藏污染正样本。
+        if (bookmark) {
+            autoRateNovelLiked(novel)
+        } else {
+            autoUndoNovelLiked(novel)
+        }
         applyNovelBookmark(novel, bookmark, restrict, origin(Analytics.BookmarkMethod.SINGLE.wire))
         // 收藏后自动下载只在主动收藏（非取消）时触发，同插画那支（#880）。
         if (bookmark) autoDownloadNovel(novel)
@@ -487,6 +492,14 @@ object PixivActions {
     private fun autoRateNovelLiked(novel: Novel) {
         val ctx = Shaft.getContext()?.applicationContext ?: return
         autoRateNovelLikedFor(ctx, novel)
+    }
+
+    private fun autoUndoNovelLiked(novel: Novel) {
+        val ctx = Shaft.getContext()?.applicationContext ?: return
+        if (!ceui.pixiv.pnr.PnrFeedbackHelper.isActive(ctx)) return
+        if (ceui.pixiv.pnr.PnrStore.getMark(ctx, novel.id) == "like") {
+            ceui.pixiv.pnr.PnrStore.undoFeedback(ctx, novel.id)
+        }
     }
 
     internal fun autoRateNovelLikedFor(ctx: android.content.Context, novel: Novel) {

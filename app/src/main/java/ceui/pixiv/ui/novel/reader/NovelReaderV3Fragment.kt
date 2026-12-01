@@ -516,7 +516,21 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
      * [percent] 传 null 表示「当前没有有效读数」(还没排完版 / 空章节),此时清空而
      * 不是留着上一章的旧数字骗人。
      */
+    private var pnrTrackedNovel: Novel? = null
+    private var pnrMaxProgress: Float = 0f
+
+    private fun flushPnrReadProgress() {
+        val ctx = context ?: return
+        val novel = pnrTrackedNovel ?: return
+        if (isLocalSource || !ceui.pixiv.pnr.PnrFeedbackHelper.isActive(ctx)) return
+        ceui.pixiv.pnr.PnrStore.enqueueReadProgress(ctx, novel, pnrMaxProgress)
+    }
+
     private fun setProgressPercent(percent: Int?) {
+        if (percent != null) {
+            val frac = percent.coerceIn(0, 100) / 100f
+            if (frac > pnrMaxProgress) pnrMaxProgress = frac
+        }
         progressOverlayText = percent?.let { "${it.coerceIn(0, 100)}%" }.orEmpty()
         refreshProgressOverlay()
     }
@@ -634,7 +648,14 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
                     if (seriesId != null) ReaderProgressStore.saveSeriesLastNovel(seriesId, novel.id)
                     val pnrActive = !isLocalSource && ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())
                     if (pnrActive) {
-                        ceui.pixiv.pnr.PnrStore.markConsumed(requireContext(), listOf(novel.id))
+                        if (pnrTrackedNovel != null && pnrTrackedNovel?.id != novel.id) {
+                            flushPnrReadProgress()
+                        }
+                        if (pnrTrackedNovel?.id != novel.id) {
+                            pnrTrackedNovel = novel
+                            pnrMaxProgress = 0f
+                        }
+                        ceui.pixiv.pnr.PnrStore.enqueueClick(requireContext(), novel)
                     }
                     bb.bindPnrNovel(novel, pnrActive)
                 }
@@ -1737,6 +1758,7 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
     }
 
     override fun onPause() {
+        flushPnrReadProgress()
         readerView?.cancelPendingTaps()
         scrollReaderView?.let { sv ->
             sv.cancelTtsFollow()

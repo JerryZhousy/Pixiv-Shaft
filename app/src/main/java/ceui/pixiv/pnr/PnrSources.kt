@@ -40,7 +40,8 @@ object PnrSources {
 
     /**
      * 对齐电脑端 `recommend.apply_source_quota`：按渠道设置保底席位（下限），
-     * 仅在该来源入选数低于下限时从候选池补足，并优先替换分数最低且未触发保底的普通项。
+     * 仅在该来源入选数低于下限时从候选池补足，并原地替换分数最低且未触发保底的普通项，
+     * 完整保留上游 MMR 多样性重排出的交错顺序（不再重按分数降序把 MMR 打散）。
      */
     fun <T> applySourceQuota(
         poolSortedDesc: List<T>,
@@ -54,20 +55,26 @@ object PnrSources {
         isExploreOf: (T) -> Boolean = { false },
     ): List<T> {
         if (quotas.isEmpty() || selected.isEmpty()) return selected
-        val order = selected.sortedByDescending { scoreOf(it) }.toMutableList()
+        val order = selected.toMutableList()
 
         fun countSource(src: String): Int = order.count { sourceOf(it) == src }
 
-        fun pickVictim(): T? {
-            val asc = order.sortedBy { scoreOf(it) }
-            for (it in asc) {
+        fun pickVictimIndex(): Int {
+            var bestIdx = -1
+            var bestScore = Double.POSITIVE_INFINITY
+            for (i in order.indices) {
+                val it = order[i]
                 if (isExploreOf(it)) continue
                 val src = sourceOf(it)
                 val need = quotas[src] ?: 0
                 if (need > 0 && countSource(src) <= need) continue
-                return it
+                val sc = scoreOf(it)
+                if (bestIdx < 0 || sc < bestScore) {
+                    bestIdx = i
+                    bestScore = sc
+                }
             }
-            return null
+            return bestIdx
         }
 
         for ((src, need) in quotas) {
@@ -88,12 +95,13 @@ object PnrSources {
                     ) {
                         continue
                     }
-                    val victim = pickVictim() ?: run {
+                    val victimIdx = pickVictimIndex()
+                    if (victimIdx < 0) {
                         missing = 0
                         break
                     }
-                    order.remove(victim)
-                    order.add(cand)
+                    val victim = order[victimIdx]
+                    order[victimIdx] = cand
                     chosenIds.remove(idOf(victim))
                     chosenIds.add(cid)
                     missing--
@@ -101,7 +109,31 @@ object PnrSources {
                 if (missing <= 0) break
             }
         }
-        return order.sortedByDescending { scoreOf(it) }
+        return order
+    }
+
+    /**
+     * 将探索位均匀穿插进主列表（默认约第 16、36、56…位），避免沉底无人翻到，
+     * 同时不干扰首屏前十几部最高匹配作品。
+     */
+    fun <T> interleaveExplorationItems(
+        main: List<T>,
+        explore: List<T>,
+        startOffset: Int = 15,
+        stride: Int = 20,
+    ): List<T> {
+        if (explore.isEmpty()) return main
+        if (main.isEmpty()) return explore
+        val out = main.toMutableList()
+        val effStep = max(1, stride)
+        val effStart = startOffset.coerceIn(0, out.size)
+        var insertPos = effStart
+        for (item in explore) {
+            val pos = insertPos.coerceAtMost(out.size)
+            out.add(pos, item)
+            insertPos = pos + effStep + 1
+        }
+        return out
     }
 
     /**

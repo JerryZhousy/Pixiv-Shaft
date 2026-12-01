@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.text.format.DateUtils
 import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
+import android.text.InputType
 import android.view.View
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -13,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import ceui.lisa.R
 import ceui.lisa.databinding.FragmentPnrSettingsBinding
 import ceui.pixiv.ui.common.viewBinding
+import ceui.pixiv.ui.detail.showV3Menu
 import ceui.pixiv.ui.v3.setupV3Toolbar
 import ceui.pixiv.widgets.ProgressTextButton
 import ceui.pixiv.witstudio.dialog.WitDialog
@@ -21,6 +23,7 @@ import ceui.pixiv.witstudio.theme.V3Palette
 import com.hjq.toast.Toaster
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
@@ -37,7 +40,14 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     private var busy = false
         set(value) {
             field = value
-            listOf(binding.pnrTestBtn, binding.pnrSyncBtn, binding.pnrClearCacheBtn).forEach {
+            listOf(
+                binding.pnrTestBtn,
+                binding.pnrSyncBtn,
+                binding.pnrRetrainBtn,
+                binding.pnrClearCacheBtn,
+                binding.pnrManageBlockedBtn,
+                binding.pnrAddBlockedBtn,
+            ).forEach {
                 it.isEnabled = !value
             }
         }
@@ -65,11 +75,14 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
         }
         binding.pnrTestBtn.setOnClickListener { testConnection() }
         binding.pnrSyncBtn.setOnClickListener { syncNow() }
+        binding.pnrRetrainBtn.setOnClickListener { triggerRemoteRetrain() }
         binding.pnrClearCacheBtn.setOnClickListener {
             PnrStore.clearFeedAndConsumedCache(requireContext().applicationContext)
             Toaster.show(getString(R.string.pnr_clear_cache_done))
             renderStatus()
         }
+        binding.pnrManageBlockedBtn.setOnClickListener { showManageBlockedDialog() }
+        binding.pnrAddBlockedBtn.setOnClickListener { showAddBlockedRuleDialog() }
     }
 
     override fun onResume() {
@@ -83,7 +96,13 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
             it.background = palette.pillPrimary()
             it.setTextColor(palette.onPrimary)
         }
-        listOf<TextView>(binding.pnrTestBtn, binding.pnrClearCacheBtn).forEach {
+        listOf<TextView>(
+            binding.pnrTestBtn,
+            binding.pnrRetrainBtn,
+            binding.pnrClearCacheBtn,
+            binding.pnrManageBlockedBtn,
+            binding.pnrAddBlockedBtn,
+        ).forEach {
             it.background = palette.pillSecondary()
             it.setTextColor(palette.textAccent)
         }
@@ -224,6 +243,117 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                     else getString(R.string.pnr_status_last_fail, whenStr, last.message)
                 )
             }
+        }
+        renderProfileAndBlocked(ctx, weights)
+    }
+
+    private fun renderProfileAndBlocked(ctx: android.content.Context, weights: PnrWeights?) {
+        val blocked = PnrStore.effectiveBlockedTags(ctx, weights)
+        binding.pnrManageBlockedBtn.text = getString(R.string.pnr_btn_manage_blocked, blocked.size)
+        binding.pnrProfileText.text = if (weights == null) {
+            getString(R.string.pnr_profile_empty)
+        } else {
+            val summary = weights.tasteProfileSummary(topTags = 10, topBoost = 8)
+            buildString {
+                if (summary.positiveTags.isNotEmpty()) {
+                    append("正向偏好：")
+                    append(summary.positiveTags.joinToString("、") { it.first })
+                }
+                if (summary.negativeTags.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("负向回避：")
+                    append(summary.negativeTags.joinToString("、") { it.first })
+                }
+                if (summary.boostTags.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("调权标签：")
+                    append(
+                        summary.boostTags.joinToString("、") { (tag, factor) ->
+                            "$tag(×${String.format(Locale.US, "%.1f", factor)})"
+                        }
+                    )
+                }
+                if (summary.topAuthorCount > 0) {
+                    if (isNotEmpty()) append("\n")
+                    append("高亲和作者数：${summary.topAuthorCount} 位")
+                }
+                if (isEmpty()) {
+                    append(getString(R.string.pnr_profile_empty))
+                }
+            }
+        }
+    }
+
+    private fun showManageBlockedDialog() {
+        val ctx = context ?: return
+        val appCtx = ctx.applicationContext
+        val blocked = PnrStore.effectiveBlockedTags(appCtx)
+        if (blocked.isEmpty()) {
+            Toaster.show(getString(R.string.pnr_blocked_empty))
+            return
+        }
+        showV3Menu("PnrManageBlockedMenu") {
+            for (rule in blocked.take(40)) {
+                item("✕ $rule（点击取消屏蔽）", R.drawable.ic_not_interested_black_24dp) {
+                    PnrStore.enqueueTagBlock(appCtx, remove = listOf(rule))
+                    Toaster.show(getString(R.string.pnr_unblock_tag_done, rule))
+                    renderStatus()
+                }
+            }
+        }
+    }
+
+    private fun showAddBlockedRuleDialog() {
+        val ctx = context ?: return
+        val appCtx = ctx.applicationContext
+        val builder = WitDialog.EditTextDialogBuilder(ctx)
+        builder.setTitle(getString(R.string.pnr_btn_add_blocked))
+            .setPlaceholder(getString(R.string.pnr_add_blocked_hint))
+            .setInputType(InputType.TYPE_CLASS_TEXT)
+            .addAction(android.R.string.cancel) { d, _ -> d.dismiss() }
+            .addAction(android.R.string.ok) { d, _ ->
+                val raw = builder.editText.text?.toString().orEmpty()
+                val rules = raw.split(',', '，', '\n', ' ')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.all { ch -> ch == '*' } }
+                    .distinct()
+                d.dismiss()
+                if (rules.isNotEmpty()) {
+                    PnrStore.enqueueTagBlock(appCtx, add = rules)
+                    Toaster.show(getString(R.string.pnr_block_tag_done, rules.joinToString(", ")))
+                    renderStatus()
+                }
+            }
+            .show()
+    }
+
+    private fun triggerRemoteRetrain() {
+        binding.pnrEnableSwitch.isChecked = true
+        if (!save(requireComplete = true)) return
+        val cfg = saved
+        val appCtx = requireContext().applicationContext
+        runWithProgress(binding.pnrRetrainBtn) {
+            val (baseUrl, start) = PnrSyncManager.triggerRemoteRetrain(cfg, collect = true, tune = true, train = true)
+            Toaster.show(
+                if (start.alreadyRunning) getString(R.string.pnr_retrain_running, start.message.ifEmpty { start.step })
+                else getString(R.string.pnr_retrain_started)
+            )
+            // 最多轮询 10 分钟（每 2.5 秒查一次进度），完成后自动拉取新权重
+            var finalStatus = start
+            for (i in 0 until 240) {
+                if (finalStatus.status == "done" || finalStatus.status == "error") break
+                delay(2500L)
+                finalStatus = PnrSyncManager.pollRemoteRetrainStatus(baseUrl, cfg.password)
+            }
+            if (finalStatus.status == "done") {
+                PnrSyncManager.syncNow(appCtx, cfg, forceWeights = true)
+                Toaster.show(getString(R.string.pnr_retrain_done))
+            } else if (finalStatus.status == "error") {
+                Toaster.show(finalStatus.message.ifEmpty { "重训失败" })
+            } else {
+                Toaster.show(getString(R.string.pnr_retrain_running, finalStatus.message.ifEmpty { finalStatus.step }))
+            }
+            renderStatus()
         }
     }
 

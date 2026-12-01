@@ -175,4 +175,37 @@ class PnrSourcesAndQuotaTest {
         assertEquals("同好收藏", PnrSources.badgeLabel(PnrSources.PEER))
         assertEquals("系列续章", PnrSources.badgeLabel(PnrSources.SERIES))
     }
+
+    @Test
+    fun `applySourceQuota preserves upstream MMR order and interleaves explore slots`() {
+        // 模拟 MMR 已经交错排好：第 2 位分数(0.80)故意低于第 3 位(0.92)，测试保序不被重排打散
+        val mmrSelected = listOf(
+            ScoredStub(id = 1L, source = PnrSources.RECOMMENDED, author = "a1", score = 0.99),
+            ScoredStub(id = 2L, source = PnrSources.RECOMMENDED, author = "a2", score = 0.80),
+            ScoredStub(id = 3L, source = PnrSources.RECOMMENDED, author = "a3", score = 0.92),
+            ScoredStub(id = 4L, source = PnrSources.RECOMMENDED, author = "a4", score = 0.60),
+        )
+        val pool = (mmrSelected + ScoredStub(id = 99L, source = PnrSources.SERIES, author = "s1", score = 0.70))
+            .sortedByDescending { it.score }
+
+        val result = PnrSources.applySourceQuota(
+            poolSortedDesc = pool,
+            selected = mmrSelected,
+            quotas = mapOf(PnrSources.SERIES to 1),
+            maxPerAuthor = 2,
+            idOf = { it.id },
+            sourceOf = { it.source },
+            authorOf = { it.author },
+            scoreOf = { it.score },
+        )
+
+        // 最低分的 id=4 被原地替换成 99，前 3 位保留 MMR 原序 [1, 2, 3]
+        assertEquals(listOf(1L, 2L, 3L, 99L), result.map { it.id })
+
+        val main = (1L..25L).toList()
+        val interleaved = PnrSources.interleaveExplorationItems(main, listOf(101L, 102L), startOffset = 5, stride = 10)
+        assertEquals(27, interleaved.size)
+        assertEquals(101L, interleaved[5])
+        assertEquals(102L, interleaved[16])
+    }
 }

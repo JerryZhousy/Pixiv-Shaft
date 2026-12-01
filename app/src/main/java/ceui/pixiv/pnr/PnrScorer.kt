@@ -36,6 +36,7 @@ data class PnrTitleEncoderSpec(
     val vocabSha256: String,
     val modelSize: Long,
     val vocabSize: Long,
+    val includeSeries: Boolean = false,
 )
 
 data class PnrSeriesSeed(
@@ -86,6 +87,7 @@ data class PnrRules(
     val onlyChinese: Boolean,
     val minTextLength: Int,
     val minTextLengthSeries: Int,
+    val tagAliases: Map<String, String> = emptyMap(),
 )
 
 data class PnrNovelInput(
@@ -117,6 +119,13 @@ data class PnrScoreResult(
     val expandedTags: List<String>,
 )
 
+data class PnrTasteProfileSummary(
+    val positiveTags: List<Pair<String, Double>>,
+    val negativeTags: List<Pair<String, Double>>,
+    val boostTags: List<Pair<String, Double>>,
+    val topAuthorCount: Int,
+)
+
 class PnrWeights(
     val schema: Int,
     val modelType: String,
@@ -144,13 +153,34 @@ class PnrWeights(
                 (quality?.titleEmb?.isNotEmpty() == true)
             )
 
+    fun titleTextForEmbedding(novel: PnrNovelInput): String {
+        val t = novel.title.trim()
+        if (titleEncoder?.includeSeries != true) return t
+        val st = novel.seriesTitle.trim()
+        return if (st.isNotEmpty() && !t.contains(st)) "$st $t".trim() else t
+    }
+
+    private fun canonicalTags(rawTags: List<String>): List<String> {
+        val expanded = expandTags(rawTags)
+        val aliases = rules.tagAliases
+        if (aliases.isEmpty()) return expanded
+        val out = ArrayList<String>(expanded.size)
+        val seen = HashSet<String>(expanded.size)
+        for (t in expanded) {
+            val mapped = aliases[t] ?: t
+            if (mapped.isNotEmpty() && seen.add(mapped)) out.add(mapped)
+        }
+        return out
+    }
+
     fun score(
         novel: PnrNovelInput,
         extraBlockedTags: Set<String> = emptySet(),
         topK: Int = 3,
         titleEmbedding: FloatArray? = null,
+        removedBlockedTags: Set<String> = emptySet(),
     ): PnrScoreResult {
-        val expanded = expandTags(novel.rawTags)
+        val expanded = canonicalTags(novel.rawTags)
         val contentTags = expanded.filter { isContentTag(it) }
         val pairTokens = buildTagPairs(contentTags)
         val uidStr = if (novel.userId > 0L) novel.userId.toString() else ""
@@ -173,15 +203,17 @@ class PnrWeights(
             scoreTower(tower, feats, contentTags, pairTokens, uidStr, titleEmbedding)
         }
 
-        val tagSet = expanded.toSet()
-        val blockedBy = buildList {
-            for (bt in rules.blockedTags) {
-                if (bt in tagSet) add(bt)
-            }
-            for (bt in extraBlockedTags) {
-                if (bt in tagSet && bt !in blockedTagSet) add(bt)
-            }
+        val activeBaseRules = if (removedBlockedTags.isEmpty()) {
+            rules.blockedTags
+        } else {
+            rules.blockedTags.filter { it !in removedBlockedTags }
         }
+        val allRules = if (extraBlockedTags.isEmpty()) {
+            activeBaseRules
+        } else {
+            activeBaseRules + extraBlockedTags.filter { it !in blockedTagSet && it !in removedBlockedTags }
+        }
+        val blockedBy = matchedBlockedRules(expanded, allRules)
 
         val matchedBoost = expanded.filter { it in rules.boostMap }
         val finalScore = if (matchedBoost.isNotEmpty()) {
@@ -217,25 +249,76 @@ class PnrWeights(
         )
     }
 
-    fun shouldKeep(novel: PnrNovelInput, extraBlockedTags: Set<String> = emptySet()): Boolean {
+    fun effectiveMinTextLength(isSeries: Boolean): Int {
+        val configured = if (isSeries) rules.minTextLengthSeries else rules.minTextLength
+        return max(configured, TASTE_FEED_MIN_TEXT_LENGTH)
+    }
+
+    fun meetsMinTextLength(novel: PnrNovelInput): Boolean {
+        val tl = novel.textLength
+        if (tl <= 0) return true
+        return tl >= effectiveMinTextLength(novel.isSeries)
+    }
+
+    fun shouldKeep(
+        novel: PnrNovelInput,
+        extraBlockedTags: Set<String> = emptySet(),
+        removedBlockedTags: Set<String> = emptySet(),
+    ): Boolean {
         if (novel.isBookmarked) return true
-        val expanded = expandTags(novel.rawTags)
-        if (expanded.any { it in blockedTagSet || it in extraBlockedTags }) {
+        val expanded = canonicalTags(novel.rawTags)
+        val activeBaseRules = if (removedBlockedTags.isEmpty()) {
+            rules.blockedTags
+        } else {
+            rules.blockedTags.filter { it !in removedBlockedTags }
+        }
+        val activeExtra = if (removedBlockedTags.isEmpty()) {
+            extraBlockedTags
+        } else {
+            extraBlockedTags.filter { it !in removedBlockedTags }
+        }
+        if (matchedBlockedRules(expanded, activeBaseRules).isNotEmpty() ||
+            (activeExtra.isNotEmpty() && matchedBlockedRules(expanded, activeExtra).isNotEmpty())
+        ) {
             return false
         }
         if (rules.onlyChinese && !isChineseNovel(novel.title, novel.caption, novel.rawTags)) {
             return false
         }
-        val tl = novel.textLength
-        if (tl > 0) {
-            if (!novel.isSeries && rules.minTextLength > 0 && tl < rules.minTextLength) {
-                return false
-            }
-            if (novel.isSeries && rules.minTextLengthSeries > 0 && tl < rules.minTextLengthSeries) {
-                return false
-            }
+        if (!meetsMinTextLength(novel)) {
+            return false
         }
         return true
+    }
+
+    fun tasteProfileSummary(topTags: Int = 12, topBoost: Int = 10): PnrTasteProfileSummary {
+        val tower = taste ?: single
+        val tagEntries = tower?.tags?.entries
+            ?.asSequence()
+            ?.filter { it.key.isNotBlank() && isContentTag(it.key) }
+            ?.map { it.key to it.value.second }
+            ?.toList()
+            .orEmpty()
+        val pos = tagEntries.filter { it.second > 0.0 }
+            .sortedByDescending { it.second }
+            .take(topTags)
+        val neg = tagEntries.filter { it.second < 0.0 }
+            .sortedBy { it.second }
+            .take(topTags)
+        val boosts = rules.boostMap.entries
+            .asSequence()
+            .filter { it.value != 1.0 && it.key.isNotBlank() }
+            .sortedByDescending { kotlin.math.abs(ln(max(it.value, 1e-3))) }
+            .take(topBoost)
+            .map { it.key to it.value }
+            .toList()
+        val highAffAuthors = stats.authorStats.values.count { (n, rate) -> n >= 3 && rate > stats.prior }
+        return PnrTasteProfileSummary(
+            positiveTags = pos,
+            negativeTags = neg,
+            boostTags = boosts,
+            topAuthorCount = highAffAuthors,
+        )
     }
 
     fun effectiveSubscribeTags(maxTags: Int = 20): List<String> {
@@ -339,6 +422,7 @@ class PnrWeights(
     }
 
     companion object {
+        const val TASTE_FEED_MIN_TEXT_LENGTH = 500
         private const val PAIR_SEP = "\u001e"
         private val USERS_BADGE_RE = Regex("(\\d{1,6})\\s*users入り")
         private val R18_TAG_RE = Regex("^r-?18g?$", RegexOption.IGNORE_CASE)
@@ -582,12 +666,60 @@ class PnrWeights(
             return picked
         }
 
-        fun tierFor(score: Double, poolSortedDesc: List<Double>): String {
-            val n = poolSortedDesc.size
+        fun matchesBlockedRule(tag: String, rule: String): Boolean {
+            val t = tag.trim().lowercase(Locale.ROOT)
+            val r = rule.trim().lowercase(Locale.ROOT)
+            if (t.isEmpty() || r.isEmpty()) return false
+            if ('*' !in r) return t == r
+            if (r.all { it == '*' }) return false
+            val parts = r.split('*')
+            var pos = 0
+            val first = parts.first()
+            if (first.isNotEmpty()) {
+                if (!t.startsWith(first)) return false
+                pos = first.length
+            }
+            var endLimit = t.length
+            val last = parts.last()
+            if (last.isNotEmpty()) {
+                if (!t.endsWith(last) || t.length - last.length < pos) return false
+                endLimit = t.length - last.length
+            }
+            for (i in 1 until parts.size - 1) {
+                val mid = parts[i]
+                if (mid.isEmpty()) continue
+                val idx = t.indexOf(mid, pos)
+                if (idx < 0 || idx + mid.length > endLimit) return false
+                pos = idx + mid.length
+            }
+            return true
+        }
+
+        fun matchedBlockedRules(tags: List<String>, rules: Iterable<String>): List<String> {
+            if (tags.isEmpty()) return emptyList()
+            val hits = ArrayList<String>()
+            val seen = HashSet<String>()
+            for (rawRule in rules) {
+                val rule = rawRule.trim()
+                if (rule.isEmpty() || !seen.add(rule)) continue
+                if (tags.any { matchesBlockedRule(it, rule) }) {
+                    hits.add(rule)
+                }
+            }
+            return hits
+        }
+
+        fun matchesAnyBlockedRule(tag: String, rules: Iterable<String>): Boolean {
+            if (tag.isBlank()) return false
+            return rules.any { matchesBlockedRule(tag, it) }
+        }
+
+        fun tierFor(score: Double, poolScores: List<Double>): String {
+            val n = poolScores.size
             if (n == 0) return "可看"
             var better = 0
-            for (s in poolSortedDesc) {
-                if (s > score) better++ else break
+            for (s in poolScores) {
+                if (s > score) better++
             }
             val rank = better + 1
             if (rank <= max(1, ceil(n * 0.2).toInt())) return "强推"
@@ -635,6 +767,7 @@ class PnrWeights(
                 onlyChinese = rObj.optBoolean("only_chinese", true),
                 minTextLength = rObj.optInt("min_text_length", 1000),
                 minTextLengthSeries = rObj.optInt("min_text_length_series", 0),
+                tagAliases = jsonObjToStringMap(rObj.optJSONObject("tag_aliases")),
             )
 
             val combiner = root.optJSONObject("combiner")?.let { c ->
@@ -657,6 +790,7 @@ class PnrWeights(
                     vocabSha256 = te.optString("vocab_sha256", ""),
                     modelSize = te.optLong("model_size", 0L),
                     vocabSize = te.optLong("vocab_size", 0L),
+                    includeSeries = te.optBoolean("include_series", false),
                 )
             }
             val sources = root.optJSONObject("sources")?.let { srcObj ->
@@ -766,6 +900,18 @@ class PnrWeights(
         }
 
         private fun jsonArrayToSet(arr: JSONArray?): Set<String> = jsonArrayToList(arr).toSet()
+
+        private fun jsonObjToStringMap(obj: JSONObject?): Map<String, String> {
+            if (obj == null) return emptyMap()
+            val out = HashMap<String, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next().trim()
+                val v = obj.optString(k, "").trim()
+                if (k.isNotEmpty() && v.isNotEmpty() && k != v) out[k] = v
+            }
+            return out
+        }
 
         private fun jsonObjToDoubleMap(obj: JSONObject?): Map<String, Double> {
             if (obj == null) return emptyMap()

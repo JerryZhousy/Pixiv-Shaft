@@ -275,6 +275,21 @@
                         app:ptb_progress_stroke_width="3dp"
                         app:ptb_progress_width="14dp" />
 
+                    <ceui.pixiv.widgets.ProgressTextButton
+                        android:id="@+id/pnr_retrain_btn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginEnd="10dp"
+                        android:layout_marginBottom="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="18dp"
+                        android:text="@string/pnr_btn_retrain_remote"
+                        android:textSize="14sp"
+                        app:ptb_progress_stroke_width="3dp"
+                        app:ptb_progress_width="14dp" />
+
                     <TextView
                         android:id="@+id/pnr_clear_cache_btn"
                         android:layout_width="wrap_content"
@@ -285,6 +300,66 @@
                         android:gravity="center"
                         android:paddingHorizontal="18dp"
                         android:text="@string/pnr_btn_clear_cache"
+                        android:textSize="14sp" />
+                </com.google.android.flexbox.FlexboxLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_v3_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingVertical="18dp">
+
+                <TextView
+                    style="@style/textMontserratBold"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/pnr_profile_section"
+                    android:textColor="@color/v3_text_1"
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/pnr_profile_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:lineSpacingMultiplier="1.35"
+                    android:textColor="@color/v3_text_2"
+                    android:textSize="13sp"
+                    tools:text="尚未同步权重" />
+
+                <com.google.android.flexbox.FlexboxLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    app:flexWrap="wrap">
+
+                    <TextView
+                        android:id="@+id/pnr_manage_blocked_btn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginEnd="10dp"
+                        android:layout_marginBottom="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="18dp"
+                        android:textSize="14sp"
+                        tools:text="管理屏蔽标签 (0)" />
+
+                    <TextView
+                        android:id="@+id/pnr_add_blocked_btn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="42dp"
+                        android:layout_marginBottom="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="18dp"
+                        android:text="@string/pnr_btn_add_blocked"
                         android:textSize="14sp" />
                 </com.google.android.flexbox.FlexboxLayout>
             </LinearLayout>

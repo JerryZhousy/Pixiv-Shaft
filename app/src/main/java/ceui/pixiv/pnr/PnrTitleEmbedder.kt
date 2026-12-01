@@ -7,7 +7,13 @@ import android.content.Context
 import android.util.LruCache
 import org.json.JSONObject
 import timber.log.Timber
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.LongBuffer
 import java.security.MessageDigest
 import kotlin.math.max
@@ -185,11 +191,23 @@ object PnrTitleEmbedder {
     private const val MODEL_FILE = "model_int8.onnx"
     private const val VOCAB_FILE = "vocab.txt"
     private const val META_FILE = "meta.json"
+    private const val EMB_CACHE_FILE = "emb_cache.bin"
+    private const val EMB_CACHE_MAGIC = 0x504E5245 // "PNRE"
+    private const val EMB_CACHE_VERSION = 1
+    private const val MAX_DISK_CACHE = 2000
     private const val DEFAULT_DIM = 512
     private const val BATCH_SIZE = 32
 
     private val lock = Any()
-    private val cache = LruCache<String, FloatArray>(512)
+    private val cacheLock = Any()
+    private val cache = LruCache<String, FloatArray>(1024)
+    private val diskIndex = LinkedHashMap<String, FloatArray>(256, 0.75f, true)
+
+    @Volatile
+    private var diskCacheLoaded = false
+
+    @Volatile
+    private var diskCacheTag: String = ""
 
     @Volatile
     private var session: OrtSession? = null
@@ -208,6 +226,7 @@ object PnrTitleEmbedder {
     fun modelFile(context: Context): File = File(encoderDir(context), MODEL_FILE)
     fun vocabFile(context: Context): File = File(encoderDir(context), VOCAB_FILE)
     private fun metaFile(context: Context): File = File(encoderDir(context), META_FILE)
+    internal fun embCacheFile(context: Context): File = File(encoderDir(context), EMB_CACHE_FILE)
 
     fun isReady(context: Context, spec: PnrTitleEncoderSpec? = null): Boolean {
         val mp = modelFile(context)
@@ -248,13 +267,113 @@ object PnrTitleEmbedder {
         }
     }
 
-    fun resetSession() {
+    fun resetSession(context: Context? = null) {
         synchronized(lock) {
             runCatching { session?.close() }
             session = null
             tokenizer = null
             loadedModelPath = null
+        }
+        synchronized(cacheLock) {
             cache.evictAll()
+            diskIndex.clear()
+            diskCacheLoaded = false
+            diskCacheTag = ""
+        }
+        context?.let { runCatching { embCacheFile(it).delete() } }
+    }
+
+    private fun currentModelTag(context: Context): String {
+        val mf = metaFile(context)
+        if (mf.isFile) {
+            val sha = runCatching { JSONObject(mf.readText(Charsets.UTF_8)).optString("model_sha256", "") }
+                .getOrDefault("")
+            if (sha.isNotEmpty()) return sha
+        }
+        val mp = modelFile(context)
+        return if (mp.isFile) "${mp.length()}-${mp.lastModified()}" else "none"
+    }
+
+    internal fun ensureDiskCacheLoaded(context: Context, dim: Int) {
+        val tag = currentModelTag(context)
+        if (diskCacheLoaded && diskCacheTag == tag) return
+        synchronized(cacheLock) {
+            if (diskCacheLoaded && diskCacheTag == tag) return
+            cache.evictAll()
+            diskIndex.clear()
+            diskCacheTag = tag
+            diskCacheLoaded = true
+            val f = embCacheFile(context)
+            if (!f.isFile || f.length() < 16L) return
+            runCatching {
+                DataInputStream(BufferedInputStream(FileInputStream(f), 32768)).use { dis ->
+                    val magic = dis.readInt()
+                    val ver = dis.readInt()
+                    if (magic != EMB_CACHE_MAGIC || ver != EMB_CACHE_VERSION) return@use
+                    val fileTag = dis.readUTF()
+                    val fileDim = dis.readInt()
+                    if (fileTag != tag || fileDim != dim) return@use
+                    val count = dis.readInt().coerceIn(0, MAX_DISK_CACHE)
+                    for (i in 0 until count) {
+                        val key = dis.readUTF()
+                        val vec = FloatArray(fileDim) { dis.readFloat() }
+                        diskIndex[key] = vec
+                        cache.put(key, vec)
+                    }
+                }
+            }.onFailure {
+                Timber.tag("PNR").d("Title emb disk cache ignored: %s", it.message)
+            }
+        }
+    }
+
+    internal fun saveDiskCache(context: Context, dim: Int) {
+        val snapshot: List<Pair<String, FloatArray>>
+        val tag: String
+        synchronized(cacheLock) {
+            tag = diskCacheTag.ifEmpty { currentModelTag(context) }
+            while (diskIndex.size > MAX_DISK_CACHE) {
+                val oldestKey = diskIndex.keys.firstOrNull() ?: break
+                diskIndex.remove(oldestKey)
+            }
+            snapshot = diskIndex.entries.map { it.key to it.value }
+        }
+        if (snapshot.isEmpty()) return
+        val target = embCacheFile(context)
+        val tmp = File(target.parentFile ?: return, "${target.name}.tmp")
+        runCatching {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 32768)).use { dos ->
+                dos.writeInt(EMB_CACHE_MAGIC)
+                dos.writeInt(EMB_CACHE_VERSION)
+                dos.writeUTF(tag)
+                dos.writeInt(dim)
+                dos.writeInt(snapshot.size)
+                for ((k, vec) in snapshot) {
+                    dos.writeUTF(k)
+                    for (d in 0 until dim) {
+                        dos.writeFloat(if (d < vec.size) vec[d] else 0f)
+                    }
+                }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure {
+            runCatching { tmp.delete() }
+            Timber.tag("PNR").d("Save title emb disk cache skipped: %s", it.message)
+        }
+    }
+
+    internal fun putCachedVector(context: Context, maxLen: Int, title: String, vec: FloatArray) {
+        val key = "$maxLen\u0000${title.trim()}"
+        synchronized(cacheLock) {
+            if (!diskCacheLoaded) {
+                diskCacheTag = currentModelTag(context)
+                diskCacheLoaded = true
+            }
+            cache.put(key, vec)
+            diskIndex[key] = vec
         }
     }
 
@@ -302,6 +421,7 @@ object PnrTitleEmbedder {
         dim: Int = DEFAULT_DIM,
     ): Map<String, FloatArray> {
         if (titles.isEmpty()) return emptyMap()
+        ensureDiskCacheLoaded(context, dim)
         val result = HashMap<String, FloatArray>(titles.size)
         val missing = ArrayList<String>()
         val seenMissing = HashSet<String>()
@@ -309,7 +429,7 @@ object PnrTitleEmbedder {
             val t = raw.trim()
             if (t.isEmpty() || result.containsKey(t)) continue
             val cacheKey = "$maxLen\u0000$t"
-            val cached = synchronized(cache) { cache.get(cacheKey) }
+            val cached = synchronized(cacheLock) { cache.get(cacheKey) ?: diskIndex[cacheKey] }
             if (cached != null) {
                 result[t] = cached
             } else if (seenMissing.add(t)) {
@@ -321,6 +441,7 @@ object PnrTitleEmbedder {
         val loaded = ensureLoaded(context) ?: return result
         val (ortSess, tok) = loaded
         val env = OrtEnvironment.getEnvironment()
+        var newlyComputed = 0
 
         val tokenized = missing.map { it to tok.encode(it, maxLen) }
             .sortedBy { it.second.size }
@@ -376,9 +497,12 @@ object PnrTitleEmbedder {
                         }
                         val titleKey = chunk[r].first
                         result[titleKey] = vec
-                        synchronized(cache) {
-                            cache.put("$maxLen\u0000$titleKey", vec)
+                        val ck = "$maxLen\u0000$titleKey"
+                        synchronized(cacheLock) {
+                            cache.put(ck, vec)
+                            diskIndex[ck] = vec
                         }
+                        newlyComputed++
                     }
                 }
             } finally {
@@ -386,6 +510,9 @@ object PnrTitleEmbedder {
                 tMask.close()
                 tTypes.close()
             }
+        }
+        if (newlyComputed > 0) {
+            saveDiskCache(context, dim)
         }
         return result
     }

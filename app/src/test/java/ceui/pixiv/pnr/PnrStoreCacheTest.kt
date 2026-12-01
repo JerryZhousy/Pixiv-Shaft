@@ -370,4 +370,90 @@ class PnrStoreCacheTest {
         val loaded = PnrStore.loadSourceState(ctx)
         assertEquals(state, loaded)
     }
+
+    @Test
+    fun `read progress deduplicates, synced undo queues undo_feedback, and tag_block reconciles after push`() {
+        val n1 = sampleNovel(901L)
+        PnrStore.enqueueReadProgress(ctx, n1, 0.10f)
+        PnrStore.enqueueReadProgress(ctx, n1, 0.12f) // 推进不足 5% 跳过
+        PnrStore.enqueueReadProgress(ctx, n1, 0.72f) // 跨过 70% 读完阈值入队
+        val prgOps = PnrStore.readPendingOps(ctx).filter { it.optString("kind") == "read_progress" }
+        assertEquals(2, prgOps.size)
+        assertEquals(0.10, prgOps[0].optDouble("progress"), 1e-3)
+        assertEquals(0.72, prgOps[1].optDouble("progress"), 1e-3)
+
+        // 评价同步后再撤回：由于本地 pending_ops 已被清空，应自动补发 undo_feedback
+        val n2 = sampleNovel(902L)
+        PnrStore.enqueueFeedback(ctx, n2, "dislike")
+        val fbIds = PnrStore.readPendingOps(ctx).map { it.optString("id") }.toSet()
+        PnrStore.removeOpsByIds(ctx, fbIds)
+        assertEquals(0, PnrStore.pendingCount(ctx))
+        assertNull(PnrStore.undoFeedback(ctx, n2.id))
+        val undoOps = PnrStore.readPendingOps(ctx).filter { it.optString("kind") == "undo_feedback" }
+        assertEquals(1, undoOps.size)
+        assertEquals(n2.id, undoOps[0].optLong("novel_id"))
+
+        // 标签屏蔽同步成功后清空本机增量，避免电脑端解屏后手机端仍锁死
+        PnrStore.enqueueTagBlock(ctx, add = listOf("测试屏蔽"))
+        assertTrue("测试屏蔽" in PnrStore.extraBlockedTags(ctx))
+        val blkIds = PnrStore.readPendingOps(ctx)
+            .filter { it.optString("kind") == "tag_block" }
+            .map { it.optString("id") }
+            .toSet()
+        PnrStore.removeOpsByIds(ctx, blkIds)
+        assertFalse("同步完成后本地增量屏蔽应被清理", "测试屏蔽" in PnrStore.extraBlockedTags(ctx))
+    }
+
+    @Test
+    fun `reconcileRemoteState purges PC labeled novels and smart eviction protects high-priority sources`() {
+        val now = System.currentTimeMillis()
+        PnrStore.saveCandidatePool(
+            ctx,
+            listOf(
+                PnrCandidateEntry(sampleNovel(1001L), PnrSources.RECOMMENDED, now),
+                PnrCandidateEntry(sampleNovel(1002L), PnrSources.PEER, now),
+                PnrCandidateEntry(sampleNovel(1003L), PnrSources.SERIES, now),
+            ),
+            nowMs = now,
+        )
+        // 本地对 1002 有未同步打分，不应被远端旧状态覆盖
+        PnrStore.enqueueFeedback(ctx, sampleNovel(1002L), "like")
+
+        val pruned = PnrStore.reconcileRemoteState(
+            ctx,
+            remoteMarks = mapOf(1001L to "dislike", 1002L to "mid"),
+            remoteLabeledIds = listOf(1001L),
+            nowMs = now,
+        )
+        assertEquals(1, pruned)
+        assertEquals("dislike", PnrStore.getMark(ctx, 1001L))
+        assertEquals("like", PnrStore.getMark(ctx, 1002L))
+        val poolIds = PnrStore.loadCandidatePool(ctx, now).map { it.novel.id }
+        assertFalse(1001L in poolIds)
+        assertTrue(1003L in poolIds)
+
+        // 智能候选池淘汰：大量新作排在前面时，高优先级的 SERIES 候选仍受保留名额保护
+        val bulk = ArrayList<PnrCandidateEntry>()
+        for (i in 1..620) {
+            bulk.add(PnrCandidateEntry(sampleNovel(2000L + i), PnrSources.NEW, now))
+        }
+        bulk.add(PnrCandidateEntry(sampleNovel(9999L), PnrSources.SERIES, now))
+        val kept = PnrStore.evictCandidatePool(bulk, limit = 600)
+        assertEquals(600, kept.size)
+        assertTrue("高价值 SERIES 候选不应被大批量 NEW 挤出候选池", kept.any { it.novel.id == 9999L })
+
+        // 标题向量磁盘缓存往返验证（冷启动无需重跑 ONNX）
+        PnrTitleEmbedder.resetSession(ctx)
+        PnrTitleEmbedder.writeMeta(ctx, "sha-model-test", "sha-vocab-test")
+        val vec = floatArrayOf(0.5f, -0.5f, 0.5f, 0.5f)
+        PnrTitleEmbedder.putCachedVector(ctx, 64, "测试系列 第一章", vec)
+        PnrTitleEmbedder.saveDiskCache(ctx, dim = 4)
+        // 仅清空内存，保留磁盘文件
+        PnrTitleEmbedder.resetSession(context = null)
+        val reloaded = PnrTitleEmbedder.embedBatch(ctx, listOf("测试系列 第一章"), maxLen = 64, dim = 4)
+        assertEquals(1, reloaded.size)
+        assertEquals(0.5f, reloaded["测试系列 第一章"]!![0], 1e-6f)
+        assertEquals(-0.5f, reloaded["测试系列 第一章"]!![1], 1e-6f)
+        PnrTitleEmbedder.resetSession(ctx)
+    }
 }

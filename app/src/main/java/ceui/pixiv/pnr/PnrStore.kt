@@ -61,6 +61,9 @@ object PnrStore {
     private var cachedBlockedTags: MutableSet<String>? = null
 
     @Volatile
+    private var cachedUnblockedTags: MutableSet<String>? = null
+
+    @Volatile
     private var cachedConsumed: MutableMap<Long, Long>? = null
 
     @Volatile
@@ -73,6 +76,8 @@ object PnrStore {
     private var cachedNovelSources: MutableMap<Long, String>? = null
 
     private val prevMarksInSession = HashMap<Long, String?>()
+    private val clickedInSession = HashSet<Long>()
+    private val reportedProgressInSession = HashMap<Long, Float>()
 
     private val marksRevisionCounter = AtomicInteger()
     private val marksRevisionLiveData = MutableLiveData(0)
@@ -144,14 +149,53 @@ object PnrStore {
         synchronized(lock) {
             val arr = readOpsArray(context)
             val kept = JSONArray()
+            var removedTagBlock = false
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (obj.optString("id") !in doneIds) {
                     kept.put(obj)
+                } else if (obj.optString("kind") == "tag_block") {
+                    removedTagBlock = true
                 }
             }
             atomicWrite(File(dir(context), FILE_OPS), kept.toString())
+            if (removedTagBlock) {
+                rebuildPendingTagBlocksLocked(context, kept)
+            }
         }
+    }
+
+    /** 按仍未同步的 tag_block 队列重建本机增量屏蔽/解屏集合：已回传电脑的项以 weights.json 为准，避免电脑解屏后手机仍锁死。 */
+    private fun rebuildPendingTagBlocksLocked(context: Context, remainingOps: JSONArray) {
+        val added = LinkedHashSet<String>()
+        val removed = LinkedHashSet<String>()
+        for (i in 0 until remainingOps.length()) {
+            val obj = remainingOps.optJSONObject(i) ?: continue
+            if (obj.optString("kind") != "tag_block") continue
+            val addArr = obj.optJSONArray("add")
+            if (addArr != null) {
+                for (j in 0 until addArr.length()) {
+                    val t = addArr.optString(j).trim()
+                    if (t.isNotEmpty()) {
+                        added.add(t)
+                        removed.remove(t)
+                    }
+                }
+            }
+            val remArr = obj.optJSONArray("remove")
+            if (remArr != null) {
+                for (j in 0 until remArr.length()) {
+                    val t = remArr.optString(j).trim()
+                    if (t.isNotEmpty()) {
+                        removed.add(t)
+                        added.remove(t)
+                    }
+                }
+            }
+        }
+        cachedBlockedTags = added
+        cachedUnblockedTags = removed
+        saveBlockedLocked(context, added)
     }
 
     fun enqueueFeedback(
@@ -227,6 +271,16 @@ object PnrStore {
             }
             if (dropIdx >= 0) {
                 atomicWrite(File(dir(context), FILE_OPS), kept.toString())
+            } else {
+                // 该评价已同步到电脑端：追加 undo_feedback 操作在下次同步时还原服务端标签
+                val undoOp = JSONObject().apply {
+                    put("id", newOpId("und"))
+                    put("kind", "undo_feedback")
+                    put("novel_id", novelId)
+                    put("prev_verdict", restored.orEmpty())
+                    put("ts", now)
+                }
+                appendOpLocked(context, undoOp)
             }
 
             if (restored == null && !hasClickOp) {
@@ -247,6 +301,8 @@ object PnrStore {
     ) {
         val now = System.currentTimeMillis()
         synchronized(lock) {
+            markConsumedLocked(context, listOf(novel.id), now)
+            if (!clickedInSession.add(novel.id)) return
             val resolvedSource = resolveSourceLocked(context, novel.id, source)
             val op = JSONObject().apply {
                 put("id", newOpId("clk"))
@@ -256,7 +312,39 @@ object PnrStore {
                 put("source", resolvedSource)
                 put("novel", novelToSyncJson(novel))
             }
+            appendOpLocked(context, op)
+        }
+    }
+
+    /** 上报阅读进度（0f..1f），按会话内最高进度去重，仅在首次或显著推进/跨过读完阈值时入队。 */
+    fun enqueueReadProgress(
+        context: Context,
+        novel: Novel,
+        progress: Float,
+        source: String = PnrSources.RECOMMENDED,
+    ) {
+        if (novel.id <= 0L) return
+        val clamped = progress.coerceIn(0f, 1f)
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            val prev = reportedProgressInSession[novel.id]
+            val crossedFinish = prev != null && prev < 0.70f && clamped >= 0.70f
+            if (prev != null && !crossedFinish && clamped <= prev + 0.05f) {
+                return
+            }
+            reportedProgressInSession[novel.id] = maxOf(prev ?: 0f, clamped)
+            clickedInSession.add(novel.id)
             markConsumedLocked(context, listOf(novel.id), now)
+            val resolvedSource = resolveSourceLocked(context, novel.id, source)
+            val op = JSONObject().apply {
+                put("id", newOpId("prg"))
+                put("kind", "read_progress")
+                put("novel_id", novel.id)
+                put("progress", (clamped * 1000f).toInt() / 1000.0)
+                put("ts", now)
+                put("source", resolvedSource)
+                put("novel", novelToSyncJson(novel))
+            }
             appendOpLocked(context, op)
         }
     }
@@ -275,6 +363,10 @@ object PnrStore {
             set.removeAll(remClean.toSet())
             saveBlockedLocked(context, set)
 
+            val unblocked = loadUnblockedLocked(context)
+            unblocked.addAll(remClean)
+            unblocked.removeAll(addClean.toSet())
+
             val op = JSONObject().apply {
                 put("id", newOpId("blk"))
                 put("kind", "tag_block")
@@ -284,6 +376,85 @@ object PnrStore {
             }
             appendOpLocked(context, op)
         }
+    }
+
+    fun pendingRemovedBlockedTags(context: Context): Set<String> = synchronized(lock) {
+        loadUnblockedLocked(context).toSet()
+    }
+
+    /** 合并电脑端权威屏蔽规则与本机尚未同步的增删变更。 */
+    fun effectiveBlockedTags(context: Context, weights: PnrWeights? = getWeights(context)): List<String> =
+        synchronized(lock) {
+            val removed = loadUnblockedLocked(context)
+            val out = LinkedHashSet<String>()
+            for (t in weights?.rules?.blockedTags.orEmpty()) {
+                val clean = t.trim()
+                if (clean.isNotEmpty() && clean !in removed) out.add(clean)
+            }
+            for (t in loadBlockedLocked(context)) {
+                val clean = t.trim()
+                if (clean.isNotEmpty() && clean !in removed) out.add(clean)
+            }
+            out.toList()
+        }
+
+    /**
+     * 双向状态对账：将电脑端显式评价与近期已标注（含收藏/打分/老化）ID 同步回本机，
+     * 避免电脑端已收藏或已处理的作品继续停留在手机未读候选池中。
+     */
+    fun reconcileRemoteState(
+        context: Context,
+        remoteMarks: Map<Long, String>,
+        remoteLabeledIds: Collection<Long>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        var prunedFromPool = 0
+        val marksChanged: Boolean
+        synchronized(lock) {
+            val pending = readOpsArray(context)
+            val pendingFbIds = HashSet<Long>()
+            for (i in 0 until pending.length()) {
+                val obj = pending.optJSONObject(i) ?: continue
+                val kind = obj.optString("kind")
+                if (kind == "feedback" || kind == "undo_feedback") {
+                    val nid = obj.optLong("novel_id", 0L)
+                    if (nid > 0L) pendingFbIds.add(nid)
+                }
+            }
+            val marks = loadMarksLocked(context)
+            var mDirty = false
+            for ((nid, verdict) in remoteMarks) {
+                if (nid <= 0L || nid in pendingFbIds) continue
+                if (marks[nid] != verdict) {
+                    marks[nid] = verdict
+                    mDirty = true
+                }
+            }
+            if (mDirty) saveMarksLocked(context, marks)
+            marksChanged = mDirty
+
+            if (remoteLabeledIds.isNotEmpty()) {
+                val toConsume = remoteLabeledIds.filter { it > 0L && it !in pendingFbIds }
+                if (toConsume.isNotEmpty()) {
+                    markConsumedLocked(context, toConsume, nowMs)
+                }
+            }
+        }
+        if (remoteLabeledIds.isNotEmpty()) {
+            val dropSet = remoteLabeledIds.toHashSet()
+            val pool = loadCandidatePool(context, nowMs)
+            if (pool.isNotEmpty()) {
+                val kept = pool.filter { it.novel.id !in dropSet }
+                prunedFromPool = pool.size - kept.size
+                if (prunedFromPool > 0) {
+                    saveCandidatePool(context, kept, nowMs)
+                }
+            }
+        }
+        if (marksChanged) {
+            marksRevisionLiveData.postValue(marksRevisionCounter.incrementAndGet())
+        }
+        return prunedFromPool
     }
 
     fun getMark(context: Context, novelId: Long): String? = synchronized(lock) {
@@ -437,7 +608,7 @@ object PnrStore {
                 )
             }
         }
-        val trimmed = deduped.values.take(MAX_CACHED_FEED)
+        val trimmed = evictCandidatePool(deduped.values.toList(), MAX_CACHED_FEED)
         val novelsJson = runCatching { feedGson.toJson(trimmed.map { it.novel }) }.getOrNull() ?: return
         val novelsArr = runCatching { JSONArray(novelsJson) }.getOrNull() ?: return
         val itemsArr = JSONArray()
@@ -556,18 +727,60 @@ object PnrStore {
         return newlyAdded
     }
 
+    /**
+     * 按优先级顺序返回需要排除的候选 ID（避免超过 3000 上限时被 HashSet 随机截断）：
+     * 1) 当前候选池内 ID → 2) 最近消费 ID（按时间倒序）→ 3) 已显式评价 ID。
+     */
     fun readCandidateExcludeIds(
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
-    ): Set<Long> {
+    ): List<Long> {
         val poolIds = loadCandidatePool(context, nowMs).map { it.novel.id }
         return synchronized(lock) {
-            val out = HashSet<Long>(poolIds.size + 64)
+            val out = LinkedHashSet<Long>(poolIds.size + 128)
             out.addAll(poolIds)
+            val recentConsumed = loadConsumedLocked(context, nowMs)
+                .entries
+                .sortedByDescending { it.value }
+            for ((id, _) in recentConsumed) {
+                out.add(id)
+            }
             out.addAll(loadMarksLocked(context).keys)
-            out.addAll(loadConsumedLocked(context, nowMs).keys)
-            out
+            out.toList()
         }
+    }
+
+    /**
+     * 智能候选池淘汰：超出上限时优先为高价值通道保留保底名额（系列/关注/同作者/同好/订阅），
+     * 其余按原顺序（高分/最新在前）补足，防止大批量新作或推荐流把稀缺高质量候选挤出缓存。
+     */
+    internal fun evictCandidatePool(
+        entries: List<PnrCandidateEntry>,
+        limit: Int = MAX_CACHED_FEED,
+    ): List<PnrCandidateEntry> {
+        if (entries.size <= limit) return entries
+        val reservedCaps = mapOf(
+            PnrSources.SERIES to 60,
+            PnrSources.FOLLOW to 80,
+            PnrSources.AUTHOR to 80,
+            PnrSources.PEER to 120,
+            PnrSources.SUBSCRIPTION to 100,
+        )
+        val selectedIndices = LinkedHashSet<Int>(limit)
+        for ((src, cap) in reservedCaps) {
+            var count = 0
+            for (i in entries.indices) {
+                if (count >= cap || selectedIndices.size >= limit) break
+                if (entries[i].source == src && selectedIndices.add(i)) {
+                    count++
+                }
+            }
+        }
+        for (i in entries.indices) {
+            if (selectedIndices.size >= limit) break
+            selectedIndices.add(i)
+        }
+        return selectedIndices.sorted().map { entries[it] }
     }
 
     fun recordNovelSources(context: Context, entries: Map<Long, String>) {
@@ -648,10 +861,13 @@ object PnrStore {
     internal fun resetMemoryCacheForTests() {
         synchronized(lock) {
             prevMarksInSession.clear()
+            clickedInSession.clear()
+            reportedProgressInSession.clear()
             cachedWeights = null
             cachedWeightsLoaded = false
             cachedMarks = null
             cachedBlockedTags = null
+            cachedUnblockedTags = null
             cachedConsumed = null
             legacyScrolledCleared = false
             cachedLastClicked = null
@@ -775,6 +991,32 @@ object PnrStore {
             }
         }
         cachedBlockedTags = set
+        return set
+    }
+
+    private fun loadUnblockedLocked(context: Context): MutableSet<String> {
+        cachedUnblockedTags?.let { return it }
+        val set = LinkedHashSet<String>()
+        val ops = readOpsArray(context)
+        for (i in 0 until ops.length()) {
+            val obj = ops.optJSONObject(i) ?: continue
+            if (obj.optString("kind") != "tag_block") continue
+            val remArr = obj.optJSONArray("remove")
+            if (remArr != null) {
+                for (j in 0 until remArr.length()) {
+                    val t = remArr.optString(j).trim()
+                    if (t.isNotEmpty()) set.add(t)
+                }
+            }
+            val addArr = obj.optJSONArray("add")
+            if (addArr != null) {
+                for (j in 0 until addArr.length()) {
+                    val t = addArr.optString(j).trim()
+                    if (t.isNotEmpty()) set.remove(t)
+                }
+            }
+        }
+        cachedUnblockedTags = set
         return set
     }
 

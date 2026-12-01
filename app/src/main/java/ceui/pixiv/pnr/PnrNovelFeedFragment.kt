@@ -42,6 +42,8 @@ import ceui.pixiv.utils.setOnClick
 import ceui.pixiv.witstudio.theme.V3Palette
 import ceui.pixiv.witstudio.theme.color
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -89,10 +91,36 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
         val appCtx = requireContext().applicationContext
         val fetcher = PnrCandidateFetcher()
         object : FeedSource<String> {
+            @Volatile
+            private var pagedMixedCards: List<NovelFeedItem> = emptyList()
+
             override fun pagingPolicy(): FeedPagingPolicy = FeedPagingPolicy.Unlimited
 
             // 命中本地未读缓存就停留展示，不立即覆盖；用户下拉刷新时再抓新候选并保留未读项
             override fun refreshAfterCacheHit(): Boolean = false
+
+            private fun slicePage(offset: Int): FeedPage<String> {
+                if (filterState.selectedSource != null) {
+                    return FeedPage(emptyList(), null)
+                }
+                val all = pagedMixedCards
+                if (offset < 0 || offset >= all.size) {
+                    return FeedPage(emptyList(), null)
+                }
+                val end = (offset + PAGE_SIZE).coerceAtMost(all.size)
+                val keepLastClickedId = PnrStore.getLastClickedNovelId(
+                    appCtx,
+                    PnrNovelFeedFragment::class.java.name,
+                )
+                val slice = all.subList(offset, end).filter { card ->
+                    val n = card.novel
+                    !NovelMuteStore.isMuted(n.id) &&
+                        !PnrStore.isHiddenByFeedback(appCtx, n.id) &&
+                        !PnrStore.shouldFilterInTasteFeed(appCtx, n, keepLastClickedId)
+                }
+                val nextCursor = if (end < all.size) "$CURSOR_PREFIX$end" else null
+                return FeedPage(slice, nextCursor)
+            }
 
             override suspend fun loadFromCache(): FeedPage<String>? {
                 ReaderProgressStore.ensureLoaded()
@@ -100,7 +128,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 val cached = PnrStore.loadCandidatePool(appCtx)
                 if (cached.isEmpty()) return null
                 val pending = PnrStore.pendingCount(appCtx)
-                val (items, remainingEntries) = withContext(Dispatchers.Default) {
+                val (header, allCards, remainingEntries) = withContext(Dispatchers.Default) {
                     buildRankedPage(
                         appCtx = appCtx,
                         candidates = cached,
@@ -110,25 +138,32 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     )
                 }
                 if (remainingEntries.isEmpty()) {
+                    pagedMixedCards = emptyList()
                     PnrStore.saveCandidatePool(appCtx, emptyList())
                     return null
                 }
                 if (remainingEntries.size != cached.size) {
                     PnrStore.saveCandidatePool(appCtx, remainingEntries)
                 }
-                return FeedPage(items, null)
+                pagedMixedCards = allCards
+                val firstEnd = PAGE_SIZE.coerceAtMost(allCards.size)
+                val nextCursor = if (firstEnd < allCards.size) "$CURSOR_PREFIX$firstEnd" else null
+                return FeedPage(listOf(header) + allCards.subList(0, firstEnd), nextCursor)
             }
 
             override suspend fun load(cursor: String?): FeedPage<String> {
                 if (cursor != null) {
-                    return FeedPage(emptyList(), null)
+                    val offset = cursor.removePrefix(CURSOR_PREFIX).toIntOrNull()
+                    return if (offset != null) slicePage(offset) else FeedPage(emptyList(), null)
                 }
-                // Wi-Fi/局域网连着电脑时先静默回传队列、检查权重更新并拉取电脑端多通道候选池
-                PnrSyncManager.syncIfReachable(appCtx)
-
-                val weights = PnrStore.getWeights(appCtx)
-                val pending = PnrStore.pendingCount(appCtx)
-                if (weights == null) {
+                val initialWeights = PnrStore.getWeights(appCtx)
+                if (initialWeights == null) {
+                    // 尚未同步权重时先尝试连接电脑端拉取首份 weights.json
+                    PnrSyncManager.syncIfReachable(appCtx)
+                }
+                val seedWeights = PnrStore.getWeights(appCtx)
+                if (seedWeights == null) {
+                    pagedMixedCards = emptyList()
                     val header = PnrStatusHeaderItem(
                         title = appCtx.getString(R.string.pnr_banner_no_weights_title),
                         subtitle = appCtx.getString(R.string.pnr_banner_no_weights_sub),
@@ -136,18 +171,33 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     return FeedPage(listOf(header), null)
                 }
 
+                // 本地已有权重时，局域网同步与 Pixiv 多通道补货并发执行：
+                // 电脑离线/不在家时 0ms 额外等待，在线时同时完成队列回传、权重检查与电脑候选池拉取
                 val existingUnread = PnrStore.loadCandidatePool(appCtx)
-                val report = fetcher.fetchRefreshBatch(
-                    appCtx = appCtx,
-                    weights = weights,
-                    existingPool = existingUnread,
-                )
-                // 新抓候选排在前面优先保鲜，随后并入之前抓取或从电脑同步的未读持久候选池
-                val combined = ArrayList<PnrCandidateEntry>(report.entries.size + existingUnread.size)
-                combined.addAll(report.entries)
-                combined.addAll(existingUnread)
+                val report = coroutineScope {
+                    val syncJob = if (initialWeights != null) {
+                        async { PnrSyncManager.syncIfReachable(appCtx) }
+                    } else {
+                        null
+                    }
+                    val fetched = fetcher.fetchRefreshBatch(
+                        appCtx = appCtx,
+                        weights = seedWeights,
+                        existingPool = existingUnread,
+                    )
+                    syncJob?.await()
+                    fetched
+                }
 
-                val (items, cacheEntries) = withContext(Dispatchers.Default) {
+                val weights = PnrStore.getWeights(appCtx) ?: seedWeights
+                val pending = PnrStore.pendingCount(appCtx)
+                val latestUnread = PnrStore.loadCandidatePool(appCtx)
+                // 新抓候选排在前面优先保鲜，随后并入之前抓取或刚刚从电脑同步的未读持久候选池
+                val combined = ArrayList<PnrCandidateEntry>(report.entries.size + latestUnread.size)
+                combined.addAll(report.entries)
+                combined.addAll(latestUnread)
+
+                val (header, allCards, cacheEntries) = withContext(Dispatchers.Default) {
                     buildRankedPage(
                         appCtx = appCtx,
                         candidates = combined,
@@ -158,7 +208,10 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     )
                 }
                 PnrStore.saveCandidatePool(appCtx, cacheEntries)
-                return FeedPage(items, null)
+                pagedMixedCards = allCards
+                val firstEnd = PAGE_SIZE.coerceAtMost(allCards.size)
+                val nextCursor = if (firstEnd < allCards.size) "$CURSOR_PREFIX$firstEnd" else null
+                return FeedPage(listOf(header) + allCards.subList(0, firstEnd), nextCursor)
             }
         }
     }
@@ -312,6 +365,8 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
 
     companion object {
         private const val DISPLAY_LIMIT = 100
+        private const val PAGE_SIZE = 50
+        private const val CURSOR_PREFIX = "offset:"
         private const val SOURCE_VIEW_LIMIT = 50
         private const val EXPLORE_SLOTS = 4
         private const val FOLLOW_BOOST_ODDS = 2.0
@@ -335,8 +390,9 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             pending: Int,
             fromCache: Boolean,
             followingNovelIds: Set<Long> = emptySet(),
-        ): Pair<List<FeedItem>, List<PnrCandidateEntry>> {
+        ): Triple<PnrStatusHeaderItem, List<NovelFeedItem>, List<PnrCandidateEntry>> {
             val extraBlocked = PnrStore.extraBlockedTags(appCtx)
+            val removedBlocked = PnrStore.pendingRemovedBlockedTags(appCtx)
             val keepLastClickedId = PnrStore.getLastClickedNovelId(
                 appCtx,
                 PnrNovelFeedFragment::class.java.name,
@@ -414,7 +470,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 val te = weights.titleEncoder
                 PnrTitleEmbedder.embedBatch(
                     appCtx,
-                    pendingInputs.map { it.second.title },
+                    pendingInputs.map { weights.titleTextForEmbedding(it.second) },
                     maxLen = te?.maxLen ?: BertWordPieceTokenizer.DEFAULT_MAX_LEN,
                     dim = te?.dim ?: 512,
                 )
@@ -424,11 +480,18 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
 
             val scored = ArrayList<PnrScoredEntry>(pendingInputs.size)
             for ((entry, input, isFollowed) in pendingInputs) {
-                val tVec = if (titleVecs.isNotEmpty()) titleVecs[input.title.trim()] else null
-                val rawRes = weights.score(input, extraBlocked, titleEmbedding = tVec)
+                val titleKey = weights.titleTextForEmbedding(input)
+                val tVec = if (titleVecs.isNotEmpty()) titleVecs[titleKey] else null
+                val rawRes = weights.score(
+                    input,
+                    extraBlocked,
+                    titleEmbedding = tVec,
+                    removedBlockedTags = removedBlocked,
+                )
                 if (rawRes.blockedBy.isNotEmpty()) continue
 
-                if (!isFollowed && !weights.shouldKeep(input, extraBlocked)) continue
+                if (!weights.meetsMinTextLength(input)) continue
+                if (!isFollowed && !weights.shouldKeep(input, extraBlocked, removedBlocked)) continue
                 val res = if (isFollowed) {
                     val bs = PnrWeights.boostProbability(rawRes.finalScore, FOLLOW_BOOST_ODDS)
                     rawRes.copy(finalScore = bs, scorePct = (bs * 100.0).roundToInt())
@@ -449,10 +512,10 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             }
 
             val (ranked, pool) = rankEntries(scored, weights, DISPLAY_LIMIT)
-            val followedCount = ranked.count { it.isFollowing }
+            val followedCount = pool.count { it.isFollowing }
 
-            val scoreList = ranked.map { it.result.finalScore }
-            val mixedCards = ranked.map { entry ->
+            val scoreList = pool.map { it.result.finalScore }
+            val allMixedCards = pool.map { entry ->
                 val tier = PnrWeights.tierFor(entry.result.finalScore, scoreList)
                 val mark = PnrStore.getMark(appCtx, entry.novel.id)
                 val badge = formatPnrBadge(
@@ -494,9 +557,9 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 ?: weights.modelType
             val subRes = if (fromCache) R.string.pnr_banner_cached_ready_sub else R.string.pnr_banner_ready_sub
             val title = if (followedCount > 0) {
-                appCtx.getString(R.string.pnr_banner_ready_with_follow_title, followedCount, mixedCards.size)
+                appCtx.getString(R.string.pnr_banner_ready_with_follow_title, followedCount, allMixedCards.size)
             } else {
-                appCtx.getString(R.string.pnr_banner_ready_title, mixedCards.size)
+                appCtx.getString(R.string.pnr_banner_ready_title, allMixedCards.size)
             }
             val header = PnrStatusHeaderItem(
                 title = title,
@@ -506,9 +569,9 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     weights.trainedAt.ifEmpty { weights.revision },
                     pending,
                 ),
-                totalMixedCount = mixedCards.size,
+                totalMixedCount = allMixedCards.size,
                 sourceCounts = sourceCounts,
-                mixedCards = mixedCards,
+                mixedCards = allMixedCards,
                 sourceCards = sourceCards,
                 selectedSource = null,
             )
@@ -520,7 +583,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     isFollowing = e.isFollowing,
                 )
             }
-            return (listOf(header) + mixedCards) to cacheEntries
+            return Triple(header, allMixedCards, cacheEntries)
         }
 
         internal fun rankEntries(
@@ -557,7 +620,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     topN = deduped.size.coerceAtMost(mainLimit),
                     mmrLambda = weights.rules.mmrLambda,
                     maxPerAuthor = weights.rules.maxPerAuthor,
-                    tagsOf = { it.result.expandedTags.toSet() },
+                    tagsOf = { it.result.contentTags.toSet() },
                     authorOf = { it.input.userName },
                     scoreOf = { it.result.finalScore },
                 )
@@ -565,22 +628,10 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 deduped.take(mainLimit)
             }
 
-            val withExplore = if (effExplore > 0) {
-                val picks = PnrSources.pickExplorationItems(
-                    poolSortedDesc = deduped,
-                    selected = diversified,
-                    slots = effExplore,
-                    idOf = { it.novel.id },
-                ).map { it.copy(isExplore = true) }
-                diversified + picks
-            } else {
-                diversified
-            }
-
-            val ranked = if (deduped.size > withExplore.size && quotas.isNotEmpty()) {
+            val quotaApplied = if (deduped.size > diversified.size && quotas.isNotEmpty()) {
                 PnrSources.applySourceQuota(
                     poolSortedDesc = deduped,
-                    selected = withExplore,
+                    selected = diversified,
                     quotas = quotas,
                     maxPerAuthor = weights.rules.maxPerAuthor,
                     idOf = { it.novel.id },
@@ -590,7 +641,19 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     isExploreOf = { it.isExplore },
                 )
             } else {
-                withExplore
+                diversified
+            }
+
+            val ranked = if (effExplore > 0) {
+                val picks = PnrSources.pickExplorationItems(
+                    poolSortedDesc = deduped,
+                    selected = quotaApplied,
+                    slots = effExplore,
+                    idOf = { it.novel.id },
+                ).map { it.copy(isExplore = true) }
+                PnrSources.interleaveExplorationItems(quotaApplied, picks)
+            } else {
+                quotaApplied
             }
 
             val rankedIds = ranked.mapTo(HashSet(ranked.size)) { it.novel.id }
@@ -611,18 +674,20 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             isExplore: Boolean = false,
         ): String = buildString {
             append(if (isFollowing) "★ 关注作者 · " else "★ ")
-            append(res.scorePct).append("% · ").append(tier)
+            append(res.scorePct).append("% ").append(tier)
             if (!isFollowing || source != PnrSources.FOLLOW) {
                 append(" · ").append(PnrSources.badgeLabel(source))
             }
             if (isExplore) {
                 append(" · 探索")
             }
-            if (res.whyTags.isNotEmpty()) {
-                append(" · 命中: ").append(res.whyTags.joinToString(", "))
+            val topWhy = res.whyTags.take(2)
+            if (topWhy.isNotEmpty()) {
+                append(" · 命中 ").append(topWhy.joinToString("/"))
             }
-            if (res.boostTags.isNotEmpty()) {
-                append(" · 加权: ").append(res.boostTags.joinToString(", "))
+            val extraBoost = res.boostTags.filter { it !in topWhy }.take(2)
+            if (extraBoost.isNotEmpty()) {
+                append(" · 加权 ").append(extraBoost.joinToString("/"))
             }
             if (!mark.isNullOrEmpty()) {
                 append(" · 已评: ").append(verdictLabel(mark))

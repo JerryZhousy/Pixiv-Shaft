@@ -361,6 +361,32 @@ interface API {
         @Query("height_max") height_max: Int? = null,
     ): IllustResponse
 
+    @GET("/v1/search/novel")
+    suspend fun searchNovel(
+        @Query("word") word: String,
+        @Query("sort") sort: String,
+        // null = 不传——见 [ceui.pixiv.ui.search.v3.SearchTarget.toQueryValue]（#906）
+        @Query("search_target") search_target: String?,
+        @Query("merge_plain_keyword_results") merge_plain_keyword_results: Boolean,
+        @Query("include_translated_tag_results") include_translated_tag_results: Boolean,
+        @Query("search_ai_type") search_ai_type: Int = 0,
+        @Query("bookmark_num_min") bookmark_num_min: Int? = null,
+        @Query("bookmark_num_max") bookmark_num_max: Int? = null,
+        @Query("genre") genre: Int? = null,
+        @Query("lang") lang: String? = null,
+        @Query("start_date") start_date: String? = null,
+        @Query("end_date") end_date: String? = null,
+        @Query("is_original_only") is_original_only: Boolean? = null,
+        @Query("is_replaceable_only") is_replaceable_only: Boolean? = null,
+        // 正文长度 3 单位（iOS pixiv 8.6.6 抓包确认）
+        @Query("text_length_min") text_length_min: Int? = null,
+        @Query("text_length_max") text_length_max: Int? = null,
+        @Query("word_count_min") word_count_min: Int? = null,
+        @Query("word_count_max") word_count_max: Int? = null,
+        @Query("reading_time_min") reading_time_min: Int? = null,
+        @Query("reading_time_max") reading_time_max: Int? = null,
+    ): NovelResponse
+
     @GET("/v1/search/options")
     suspend fun searchOptions(
         @Query("word") word: String,

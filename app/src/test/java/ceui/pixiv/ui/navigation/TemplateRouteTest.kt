@@ -136,6 +136,8 @@ class TemplateRouteTest {
             "PRIME_TAG_DETAIL" to "PrimeTagDetail",
             "CORPUS_LIBRARY" to "CorpusLibrary",
             "CORPUS_TAG_DETAIL" to "CorpusTagDetail",
+            "CORPUS_TOPIC_AUTHORS" to "CorpusTopicAuthors",
+            "CORPUS_TOPIC_UPDATES" to "CorpusTopicUpdates",
             "MY_ILLUST_COLLECTION" to "我的插画收藏",
             "MY_NOVEL_COLLECTION" to "我的小说收藏",
             "BOOKMARK_LIBRARY" to "收藏库",

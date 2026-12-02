@@ -17,7 +17,6 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.lifecycle.LifecycleOwner;
-import androidx.lifecycle.Observer;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -59,14 +58,16 @@ import ceui.lisa.utils.GlideUrlChild;
 import ceui.lisa.utils.Params;
 import ceui.lisa.utils.PixivOperate;
 import ceui.pixiv.download.DownloadedPageIndex;
-import ceui.pixiv.utils.SketchPreloader;
+import ceui.pixiv.utils.ZoomImagePreloader;
 import ceui.lisa.view.DynamicHeightImageView;
 import ceui.lisa.view.PanoramaDragListener;
 import ceui.lisa.view.PanoramaPan;
-import com.blankj.utilcode.util.SizeUtils;
+import ceui.lisa.utils.DensityUtil;
+import ceui.pixiv.imageloader.Disposable;
 import ceui.pixiv.imageloader.ImageLoadState;
 import ceui.pixiv.imageloader.ImageLoadTask;
 import ceui.pixiv.imageloader.ImageLoaderV3;
+import ceui.pixiv.imageloader.ImageViewBindingKt;
 import ceui.pixiv.ui.task.TaskStatus;
 
 public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDetailBinding>> {
@@ -244,7 +245,7 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         allIllust = illustsBean;
         this.maxHeight = maxHeight;
         imageSize = mContext.getResources().getDisplayMetrics().widthPixels;
-        int panoramaDefault = SizeUtils.dp2px(PANORAMA_BOX_HEIGHT_DP);
+        int panoramaDefault = DensityUtil.dp2px(PANORAMA_BOX_HEIGHT_DP);
         panoramaBoxHeight = maxHeight > 0 ? Math.min(panoramaDefault, maxHeight) : panoramaDefault;
         this.isForceOriginal = isForceOriginal;
         this.mFragment = fragment;
@@ -274,6 +275,24 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
     @Nullable
     public RecyIllustDetailBinding boundBinding(int position) {
         return boundBindings.get(position);
+    }
+
+    /** 当前绑定在屏上能看到的画面，以及手动请求原图是否仍在等待。 */
+    public float snapshotPageWeight(@NonNull RecyIllustDetailBinding binding, int position) {
+        boolean overlayReady = binding.illustHd.getVisibility() == View.VISIBLE
+                && binding.illustHd.getDrawable() != null;
+        boolean localPage = boundLocalPageUris.containsKey(binding);
+        boolean baseReady = binding.illust.getDrawable() != null
+                && (localPage || showsPageImage(binding, position));
+        if (!overlayReady && !baseReady) return 0f;
+
+        boolean waitingForManualOriginal = isForceOriginal
+                && !Shaft.sSettings.isShowOriginalPreviewImage()
+                && !panoramaPages.contains(position)
+                && !overlayReady
+                && !localPage
+                && binding.reload.getVisibility() != View.VISIBLE;
+        return waitingForManualOriginal ? 0.5f : 1f;
     }
 
     @Nullable
@@ -649,7 +668,7 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
             return false;
         }
         return isPanoramaRatio((float) height / width,
-                res.getDisplayMetrics().widthPixels, SizeUtils.dp2px(PANORAMA_BOX_HEIGHT_DP));
+                res.getDisplayMetrics().widthPixels, DensityUtil.dp2px(PANORAMA_BOX_HEIGHT_DP));
     }
 
     /**
@@ -802,7 +821,7 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
 
     private void waitForLocalLookup(ViewHolder<RecyIllustDetailBinding> holder, int position) {
         // 换清晰度时保留仍属于本页的底图，回收后若是上一页的内容则清掉。
-        if (showsPageImage(holder, position)) return;
+        if (showsPageImage(holder.baseBind, position)) return;
         fragmentRequestManager.clear(holder.baseBind.illust);
         holder.baseBind.illust.setImageDrawable(null);
         holder.baseBind.illust.setTag(R.id.tag_image_url, null);
@@ -811,9 +830,9 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         holder.baseBind.progressLayout.donutProgress.setProgress(0);
     }
 
-    private boolean showsPageImage(ViewHolder<RecyIllustDetailBinding> holder, int position) {
-        Object shownUrl = holder.baseBind.illust.getTag(R.id.tag_image_url);
-        return shownUrl != null && holder.baseBind.illust.getDrawable() != null
+    private boolean showsPageImage(RecyIllustDetailBinding binding, int position) {
+        Object shownUrl = binding.illust.getTag(R.id.tag_image_url);
+        return shownUrl != null && binding.illust.getDrawable() != null
                 && (shownUrl.equals(IllustDownload.getUrl(allIllust, position, Params.IMAGE_RESOLUTION_LARGE))
                 || shownUrl.equals(IllustDownload.getUrl(allIllust, position, Params.IMAGE_RESOLUTION_ORIGINAL)));
     }
@@ -882,9 +901,9 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         Timber.d("[IllustAdapter] loadIllust original pos=%d, state=%s, url=%s",
                 position, task.getState().getValue(), shortUrl);
 
-        final Observer<ImageLoadState> stateObserver = state -> {
+        Disposable observation = ImageViewBindingKt.observeState(task, mFragment.getViewLifecycleOwner(), state -> {
             if (!targetUrl.equals(holder.baseBind.illust.getTag(R.id.tag_image_url))) {
-                return;
+                return kotlin.Unit.INSTANCE;
             }
             if (state instanceof ImageLoadState.Loading) {
                 int percent = ((ImageLoadState.Loading) state).getPercent();
@@ -903,11 +922,10 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
                 reportPageStatus(position, new TaskStatus.Error(
                         (cause instanceof Exception) ? (Exception) cause : new Exception(cause)));
             }
-        };
+            return kotlin.Unit.INSTANCE;
+        });
 
-        task.getStateLiveData().observe(mFragment.getViewLifecycleOwner(), stateObserver);
-        holder.itemView.setTag(R.id.tag_task_observers,
-                (Runnable) () -> task.getStateLiveData().removeObserver(stateObserver));
+        holder.itemView.setTag(R.id.tag_task_observers, (Runnable) observation::dispose);
     }
 
     /**
@@ -1047,10 +1065,10 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
      * 不共享/回收 bitmap → 大图换原图零闪烁。尺寸随底层 illust(布局四边对齐)。原图失败则保留底层 large、亮重载。
      */
     private void renderOverlay(ViewHolder<RecyIllustDetailBinding> holder, File file, String guardUrl, int position) {
-        // 仅对首图(pos 0,点进去最常打开的那张)且「详情展示原图」设置开启时,把原图预热进 Sketch 内存缓存,
+        // 仅对首图(pos 0,点进去最常打开的那张)且「详情展示原图」设置开启时,把原图预热进 Glide 内存缓存,
         // 让二级大图页 C 首次打开秒开不黑屏。只挂 pos 0 是为避免翻多图时每页都多解一遍原图的性能开销。
         if (position == 0 && Shaft.sSettings.isShowOriginalPreviewImage()) {
-            SketchPreloader.warm(mContext, file);
+            ZoomImagePreloader.warm(mContext, file);
         }
         String shortUrl = guardUrl.substring(guardUrl.lastIndexOf('/') + 1);
         // 真正贴图前:首次为该页拿原图真尺寸(bounds-only 解码,不分配像素、只读文件头,几乎零开销),
@@ -1271,7 +1289,7 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
                         reportPageStatus(position, TaskStatus.Finished.INSTANCE);
                         rememberDecodedRatio(holder, position, changeSize, resource);
                         if (position == 0 && snapshotId == null) {
-                            SketchPreloader.warmUri(mContext, localUri);
+                            ZoomImagePreloader.warmUri(mContext, localUri);
                         }
                         return false;
                     }

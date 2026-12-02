@@ -2,6 +2,7 @@ package ceui.lisa.utils;
 
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -10,10 +11,11 @@ import android.text.TextUtils;
 import android.view.View;
 import android.widget.ImageView;
 
-import androidx.localbroadcastmanager.content.LocalBroadcastManager;
+import androidx.annotation.Nullable;
+import androidx.lifecycle.LifecycleOwner;
 
-import com.blankj.utilcode.util.FileUtils;
-import com.blankj.utilcode.util.ZipUtils;
+import androidx.core.content.ContextCompat;
+import ceui.pixiv.utils.AppFileUtils;
 import ceui.pixiv.witstudio.dialog.WitTipDialog;
 
 import java.io.File;
@@ -54,8 +56,7 @@ import ceui.lisa.models.TagsBean;
 import ceui.pixiv.api.model.AccountResponse;
 import ceui.pixiv.api.model.Illust;
 import ceui.loxia.User;
-import ceui.lisa.viewmodel.AppLevelState;
-import ceui.pixiv.services.ServicesProvider;
+import ceui.pixiv.events.AppEventBus;
 import ceui.pixiv.utils.IllustDetailSupportKt;
 import ceui.pixiv.cache.ObjectPool;
 import retrofit2.Call;
@@ -67,8 +68,6 @@ import ceui.lisa.helper.IllustNovelFilter;
 import ceui.pixiv.ui.common.IllustMuteStore;
 import ceui.pixiv.ui.common.MutedUserStore;
 
-import static com.blankj.utilcode.util.ColorUtils.getColor;
-import static com.blankj.utilcode.util.StringUtils.getString;
 import ceui.pixiv.ui.navigation.TemplateRoute;
 
 /**
@@ -157,16 +156,10 @@ public class PixivOperate {
         // 收藏的时候，顺便请求这个作品的相关作品
         if (willBookmark && showRelated) {
             PixivOps.relatedIllust(illustsBean.getId(), listIllust -> {
-                Intent intent = new Intent(Params.FRAGMENT_ADD_RELATED_DATA);
-                intent.putExtra(Params.CONTENT, listIllust);
-                intent.putExtra(Params.INDEX, index);
-                // feeds 版推荐页按被收藏作品 id 锚定插入位置（index 是 legacy
-                // adapter 位置语义，跨列表广播时不可靠）
-                intent.putExtra(Params.ID, (int) illustsBean.getId());
-                if (sourcePageUuid != null) {
-                    intent.putExtra(Params.PAGE_UUID, sourcePageUuid);
+                AppEventBus bus = AppEventBus.fromOrNull(Shaft.getContext());
+                if (bus != null) {
+                    bus.publishFeedAppendRelated(illustsBean.getId(), sourcePageUuid, listIllust);
                 }
-                LocalBroadcastManager.getInstance(Shaft.getContext()).sendBroadcast(intent);
 
                 // 寄生收集：收藏时的相关作品进发现池
                 Common.showLog("Discovery/Hook postLike star_related illust=" + illustsBean.getId() + " got " + (listIllust.getIllusts() != null ? listIllust.getIllusts().size() : 0) + " related");
@@ -190,7 +183,7 @@ public class PixivOperate {
     public static void getIllustByID(long illustID, Context context) {
         //Show "Loading" icon
         WitTipDialog tipDialog = new WitTipDialog.Builder(context)
-                .setTipWord(getString(R.string.string_429))
+                .setTipWord(context.getString(R.string.string_429))
                 .create();
         tipDialog.show();
         //Get response data
@@ -204,7 +197,7 @@ public class PixivOperate {
             //Check the permission to view the illustration
             if (illust.getId() == 0 || !Boolean.TRUE.equals(illust.getVisible())) {
                 // #592: app-api 屏蔽(visible=false)的作品走网页 ajax 兜底
-                IllustDetailSupportKt.fetchWebIllustFallbackAsync(illustID, webIllust -> {
+                fetchWebIllustFallback(illustID, context, webIllust -> {
                     if (webIllust != null) {
                         openIllustDetail(context, webIllust);
                     } else {
@@ -233,7 +226,7 @@ public class PixivOperate {
             if (illust.getId() == 0 || !Boolean.TRUE.equals(illust.getVisible())) {
                 // #592: 深链接/搜索打开被 app-api 屏蔽的作品,原先会直接进
                 // 占位图页;改走网页 ajax 兜底,拿不到才报「无法显示」
-                IllustDetailSupportKt.fetchWebIllustFallbackAsync(illustID, webIllust -> {
+                fetchWebIllustFallback(illustID, context, webIllust -> {
                     if (webIllust != null) {
                         openIllustDetail(context, webIllust);
                         if (success != null) {
@@ -259,12 +252,38 @@ public class PixivOperate {
         });
     }
 
-    /** 按 ID 打开作品详情页的公共尾段:同步关注态 → 建单作品 PageData → 进 VActivity。 */
-    static void openIllustDetail(Context context, Illust illust) {
-        User user = illust.getUser();
-        if (user != null) {
-            ((ServicesProvider) Shaft.getContext()).getAppLevelState().updateFollowUserStatus(user.getId(), Boolean.TRUE.equals(user.is_followed()) ? AppLevelState.FollowUserStatus.FOLLOWED : AppLevelState.FollowUserStatus.NOT_FOLLOW);
+    /** 优先绑定调用方宿主 [LifecycleOwner] 的 lifecycleScope；无 UI 宿主时回退到受管应用级作用域。 */
+    private static void fetchWebIllustFallback(
+            long illustId,
+            @Nullable Context context,
+            ceui.lisa.interfaces.Callback<Illust> onResult) {
+        LifecycleOwner owner = findLifecycleOwner(context);
+        if (owner != null) {
+            IllustDetailSupportKt.fetchWebIllustFallbackAsync(owner, illustId, onResult);
+        } else {
+            IllustDetailSupportKt.fetchWebIllustFallbackAsync(JavaAsync.getAppScope(), illustId, onResult);
         }
+    }
+
+    @Nullable
+    static LifecycleOwner findLifecycleOwner(@Nullable Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof LifecycleOwner) {
+                return (LifecycleOwner) current;
+            }
+            Context next = ((ContextWrapper) current).getBaseContext();
+            if (next == current) {
+                break;
+            }
+            current = next;
+        }
+        return current instanceof LifecycleOwner ? (LifecycleOwner) current : null;
+    }
+
+    /** 按 ID 打开作品详情页的公共尾段:同步作品/作者态进 ObjectPool → 建单作品 PageData → 进 VActivity。 */
+    static void openIllustDetail(Context context, Illust illust) {
+        ObjectPool.INSTANCE.updateIllustTrusted(illust);
 
         final PageData pageData = new PageData(Collections.singletonList(illust));
         Container.get().addPageToMap(pageData);
@@ -564,7 +583,7 @@ public class PixivOperate {
 
     public static void justUnzipFile(File fromZipFile, File toFolder) {
         try {
-            ZipUtils.unzipFile(fromZipFile, toFolder);
+            AppFileUtils.unzipFile(fromZipFile, toFolder);
             Common.showLog("justUnzipFile 解压成功");
         } catch (Exception e) {
             e.printStackTrace();
@@ -674,7 +693,7 @@ public class PixivOperate {
                     OutPut.outPutUgoira(context, gifFile, illustsBean, false);
                 }
 
-                Common.showLog("gifFile gifFile " + FileUtils.getSize(gifFile));
+                Common.showLog("gifFile gifFile " + AppFileUtils.formatSize(gifFile));
                 gifEncodingWorkSet.remove(illustsBean.getId());
 
                 // 旧的 FragmentSingleUgora 靠 PLAY_GIF 广播刷新播放,页面已删、无接收方;
@@ -722,17 +741,19 @@ public class PixivOperate {
             marker.setCancelled(false);
             PixivOps.postAddNovelMarker(novelId, page, nullResponse -> {
                 if (view instanceof ImageView) {
-                    ((ImageView) view).setImageTintList(ColorStateList.valueOf(getColor(R.color.novel_marker_add)));
+                    ((ImageView) view).setImageTintList(
+                            ColorStateList.valueOf(ContextCompat.getColor(view.getContext(), R.color.novel_marker_add)));
                 }
-                Common.showToast(getString(R.string.string_368, page));
+                Common.showToast(Shaft.getContext().getString(R.string.string_368, page));
             });
         } else {
             marker.setCancelled(true);
             PixivOps.postDeleteNovelMarker(novelId, nullResponse -> {
                 if (view instanceof ImageView) {
-                    ((ImageView) view).setImageTintList(ColorStateList.valueOf(getColor(R.color.novel_marker_none)));
+                    ((ImageView) view).setImageTintList(
+                            ColorStateList.valueOf(ContextCompat.getColor(view.getContext(), R.color.novel_marker_none)));
                 }
-                Common.showToast(getString(R.string.string_369));
+                Common.showToast(Shaft.getContext().getString(R.string.string_369));
             });
         }
     }

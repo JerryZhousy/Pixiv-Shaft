@@ -1172,7 +1172,7 @@
     <string name="user_link">作者链接：%1$s</string>
     <string name="prime_tags">热度标签</string>
     <string name="pixiv_comic">pixiv 漫画</string>
-    <string name="fanbox_entry">pixiv FANBOX</string>
+    <string name="fanbox_entry" translatable="false">pixiv FANBOX</string>
     <string name="fanbox_tab_posts">投稿</string>
     <string name="fanbox_tab_creators">推荐创作者</string>
     <string name="fanbox_fee_badge">%1$d 日元</string>
@@ -2697,6 +2697,12 @@
     <string name="network_test_trace_step">CDN 命中节点 · 当前位置 -> 节点</string>
     <string name="network_test_trace_node">%1$s → %2$s</string>
     <string name="network_test_trace_fail">未取到有效字段</string>
+    <string name="network_test_edge_probe_step">直连边缘节点探活</string>
+    <string name="network_test_edge_probing">正在探测可用 Cloudflare 边缘节点…</string>
+    <string name="network_test_edge_probe_switched">已切换 %1$s → %2$s（%3$s，%4$dms）</string>
+    <string name="network_test_edge_probe_recovered">节点 %1$s 已恢复可达（%2$s，%3$dms）</string>
+    <string name="network_test_edge_probe_failed">候选边缘节点均不可达（当前网络可能限制了 UDP 443）</string>
+    <string name="network_test_edge_probe_unavailable">直连引擎不可用</string>
 
     <!-- 网页请求探测 -->
     <string name="network_test_web_step">网页请求 · /ajax/illust/%1$d</string>

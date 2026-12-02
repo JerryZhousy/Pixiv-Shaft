@@ -21,3 +21,5 @@ ncnn.zip
 /keystore.properties
 /pixiv-novel-recommender/
 /.agents/skills/pixiv-*/
+*.pepk
+/docs/tablet-design/*.png

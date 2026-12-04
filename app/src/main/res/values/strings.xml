@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Shaft</string>
     <string name="navigation_drawer_open">Open navigation drawer</string>
     <string name="navigation_drawer_close">Close navigation drawer</string>
@@ -3120,6 +3120,23 @@
     <string name="image_host_custom_hint">https://你的反代域名</string>
     <string name="image_host_custom_empty">反代地址不能为空</string>
     <string name="image_host_restart_hint">重启 App 后生效</string>
+    <!-- 调试包授权提供中英文，其他语言使用默认文案。 -->
+    <string name="app_authorization_title" tools:ignore="MissingTranslation">PixShaft API 调试包授权</string>
+    <string name="app_authorization_key" tools:ignore="MissingTranslation">粘贴应用授权密钥</string>
+    <string name="app_authorization_apply" tools:ignore="MissingTranslation">应用密钥</string>
+    <string name="app_authorization_replace" tools:ignore="MissingTranslation">更换密钥</string>
+    <string name="app_authorization_clear" tools:ignore="MissingTranslation">清除授权</string>
+    <string name="app_authorization_none" tools:ignore="MissingTranslation">未授权</string>
+    <string name="app_authorization_active" tools:ignore="MissingTranslation">有效</string>
+    <string name="app_authorization_expired" tools:ignore="MissingTranslation">已过期</string>
+    <string name="app_authorization_revoked" tools:ignore="MissingTranslation">已撤销</string>
+    <string name="app_authorization_unconfirmed" tools:ignore="MissingTranslation">暂无法确认状态</string>
+    <string name="app_authorization_status_deadline" tools:ignore="MissingTranslation">%1$s · 到期 %2$s</string>
+    <string name="app_authorization_status_checked" tools:ignore="MissingTranslation">%1$s · 上次确认 %2$s</string>
+    <string name="app_authorization_wrong_account" tools:ignore="MissingTranslation">此密钥对应另一个账号</string>
+    <string name="app_authorization_invalid_key" tools:ignore="MissingTranslation">密钥无效或已使用</string>
+    <string name="app_authorization_request_failed" tools:ignore="MissingTranslation">无法更新应用授权，请稍后重试</string>
+
     <!-- App API 代理（PxveAPI 风格）：独立输入选项，地址非空即启用，与直连共存 -->
     <string name="app_api_proxy_title">使用 PxveAPI 代理</string>
     <string name="app_api_proxy_summary">代理大部分的 app-api 与 oauth 登录，空时不代理</string>
@@ -4143,4 +4160,34 @@
     <string name="pnr_add_blocked_hint" translatable="false">输入标签或通配符，例如 ntr、*兽人*</string>
     <string name="pnr_blocked_empty" translatable="false">当前没有生效的屏蔽标签规则</string>
     <string name="last_clicked_marker" translatable="false">📍 上次点击</string>
+
+    <!-- 已关注画师作品标记（#1417）与关注库全局检索（#1418） -->
+    <string name="show_followed_author_badge_setting">标记已关注画师的作品</string>
+    <string name="show_followed_author_badge_desc">在作品列表中为已关注画师的作品显示「已关注」标签与高亮边框</string>
+    <string name="illust_badge_followed">已关注</string>
+
+    <string name="following_shelf_all">全部</string>
+    <string name="following_shelf_public">公开</string>
+    <string name="following_shelf_private">悄悄</string>
+    <string name="following_shelf_all_full">全部关注（公开+悄悄）</string>
+    <string name="following_all_missing_private_hint">当前检索范围含公开关注；切换到「悄悄」可一并镜像悄悄关注</string>
+    <string name="following_search_scope_all">综合</string>
+    <string name="following_search_scope_tag">标签</string>
+    <string name="following_search_scope_bio">简介</string>
+    <string name="following_library_search_hint_all">搜画师名、简介或标签（支持 OR / -排除 / 括号）</string>
+    <string name="following_library_search_hint_tag">按标签组合检索，如 (原神 OR 崩坏) -AI</string>
+    <string name="following_library_search_hint_bio">按画师名与简介检索（支持 OR / -排除）</string>
+    <string name="library_query_error_paren">括号未闭合，请检查检索式</string>
+    <string name="library_query_error_operator">运算符位置有误，请检查 OR / AND / -</string>
+    <string name="library_query_error_empty_group">括号内不能为空</string>
+    <string name="library_query_error_too_many_terms">关键词过多，最多支持 %1$d 个条件</string>
+    <string name="following_filter_group_artist_works">画师作品属性</string>
+    <string name="following_filter_type_novel">小说</string>
+    <string name="following_filter_section_creation">创作方式</string>
+    <string name="following_filter_hand_drawn">手绘</string>
+    <string name="following_filter_local_cache_hint">多选为同时满足；基于本地镜像预览与已浏览画师缓存筛选，不会额外批量请求 Pixiv</string>
+    <string name="following_filter_local_cache_hint_stats">多选为同时满足；基于本地镜像与已浏览画师缓存（已缓存 %1$s 位简介 · %2$s 位全量标签），不会额外批量请求 Pixiv</string>
+    <string name="following_meta_illust_count">插画 %1$d</string>
+    <string name="following_meta_manga_count">漫画 %1$d</string>
+    <string name="following_meta_novel_count">小说 %1$d</string>
 </resources>

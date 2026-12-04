@@ -14,7 +14,12 @@ import ceui.lisa.databinding.RecyNovelBinding
 import ceui.lisa.helper.IllustNovelFilter
 import ceui.lisa.model.ListNovel
 import ceui.loxia.Novel
-import ceui.pixiv.services.appServices
+import ceui.pixiv.actions.Nana7miSearchTelemetry
+import ceui.pixiv.config.RemoteAppConfig
+import ceui.pixiv.db.mirror.BookmarkMirrorService
+import ceui.pixiv.nana7mi.host.ShaftNana7miSession
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import ceui.lisa.repo.SearchNovelRepo
 import ceui.lisa.utils.GlideUtil
 import ceui.lisa.utils.Params
@@ -33,6 +38,7 @@ import ceui.pixiv.feeds.feedViewModels
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.ui.common.NovelFeedFragment
 import ceui.pixiv.ui.common.NovelFeedItem
+import ceui.pixiv.ui.common.PAYLOAD_NOVEL_FOLLOW_MARKER
 import ceui.pixiv.ui.common.observeR18FilterChanges
 import ceui.pixiv.ui.common.openUserActivity
 import ceui.pixiv.ui.novel.NovelSeriesFragment
@@ -63,7 +69,16 @@ import ceui.pixiv.ui.detail.showV3Menu
  *
  * 响应式重搜：observe nowGo → 命中小说标签匹配档才 refresh（对齐 legacy TAG_MATCH_VALUE_NOVEL guard）。
  */
+@AndroidEntryPoint
 class SearchNovelFeedFragment : NovelFeedFragment() {
+
+    @Inject lateinit var nana7miSession: ShaftNana7miSession
+
+    @Inject lateinit var nana7miSearchTelemetry: Nana7miSearchTelemetry
+
+    @Inject lateinit var remoteAppConfig: RemoteAppConfig
+
+    @Inject lateinit var bookmarkMirror: BookmarkMirrorService
 
     override fun novelTitlesForTranslation(): List<String> =
         super.novelTitlesForTranslation() + feedViewModel.uiState.value.visibleItems
@@ -85,15 +100,18 @@ class SearchNovelFeedFragment : NovelFeedFragment() {
 
     override val feedViewModel by feedViewModels(autoLoad = false) {
         val searchModel = ViewModelProvider(requireActivity())[SearchModel::class.java]
-        val services = requireContext().appServices()
+        val session = nana7miSession
+        val telemetry = nana7miSearchTelemetry
+        val config = remoteAppConfig
+        val mirror = bookmarkMirror
         val loadedSpec = loadedSpec
         SearchNovelFeedSource(searchModel, loadedSpec) {
             SearchNovelRepo(
                 null, null, null, null, null, null, null, null,
-                nana7miSessionService = services.nana7miSession,
-                nana7miTelemetryService = services.nana7miSearchTelemetry,
-                remoteAppConfig = services.remoteAppConfig,
-                bookmarkMirror = services.bookmarkMirror,
+                nana7miSessionService = session,
+                nana7miTelemetryService = telemetry,
+                remoteAppConfig = config,
+                bookmarkMirror = mirror,
             )
         }
     }
@@ -186,7 +204,7 @@ class SearchNovelFeedFragment : NovelFeedFragment() {
         return !spec.groupBySeries &&
             loadedSpec.spec == spec &&
             canOfferSearchCacheBypass(spec.sortType, searchModel.r18Restriction.value) &&
-            requireContext().appServices().remoteAppConfig.nana7miSearchCacheBypassEnabled
+            remoteAppConfig.nana7miSearchCacheBypassEnabled
     }
 
     /** 口径同 [SearchIllustFeedFragment] 的同名方法。 */
@@ -319,7 +337,30 @@ class SearchNovelFeedFragment : NovelFeedFragment() {
                 seriesGlide.clear(cell.binding.cover)
                 seriesGlide.clear(cell.binding.userHead)
             },
+            bindPayloads = { cell, payloads ->
+                if (payloads.all { it === PAYLOAD_NOVEL_FOLLOW_MARKER }) {
+                    renderNovelFollowedBadge(
+                        cell.binding,
+                        cell.item.novel.user,
+                        spoilered = false,
+                        trustAuthorField = false,
+                    )
+                    true
+                } else {
+                    false
+                }
+            },
         ) { cell -> bindNovelSeriesCard(cell) }
+
+    override fun onNovelFollowedAuthorMarkerChanged() {
+        super.onNovelFollowedAuthorMarkerChanged()
+        val adapter = feedAdapter ?: return
+        adapter.currentList.forEachIndexed { index, item ->
+            if (item is SearchNovelSeriesFeedItem) {
+                adapter.notifyItemChanged(index, PAYLOAD_NOVEL_FOLLOW_MARKER)
+            }
+        }
+    }
 
     private fun bindNovelSeriesCard(cell: FeedCell<SearchNovelSeriesFeedItem, RecyNovelBinding>) {
         val b = cell.binding
@@ -363,6 +404,8 @@ class SearchNovelFeedFragment : NovelFeedFragment() {
         b.novelTag.isVisible = tags.isNotEmpty()
 
         novel.user?.let { seriesGlide.load(GlideUtil.getHead(it)).into(b.userHead) }
+        // 网页系列搜索返回的作品不含可信的 is_followed，走 ObjectPool + 本地关注镜像解析
+        renderNovelFollowedBadge(b, novel.user, spoilered = false, trustAuthorField = false)
     }
 
     private fun openNovelSeriesPage(seriesId: Long) {

@@ -6,7 +6,11 @@ import android.view.View
 import androidx.annotation.LayoutRes
 import androidx.core.view.doOnNextLayout
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
@@ -62,8 +66,13 @@ import java.util.UUID
  * - StaggeredManager 瀑布流（吞 SGLM predictive-layout 在 fling+插页同帧时的 AOSP 内部崩溃）。
  */
 abstract class IllustFeedFragment(
-    @LayoutRes contentLayoutId: Int = ceui.pixiv.feeds.R.layout.fragment_feed,
+    @LayoutRes contentLayoutId: Int,
 ) : FeedFragment(contentLayoutId) {
+
+    // 必须用显式无参次构造而非主构造默认参数：主构造默认参数会让 Kotlin 子类调用
+    // (IILkotlin/jvm/internal/DefaultConstructorMarker;)V 合成构造，Hilt_ 子类不会生成该签名，
+    // 运行时会跳过 Hilt_ 基类 <init>()，导致 componentManagerLock == null 崩溃。
+    constructor() : this(ceui.pixiv.feeds.R.layout.fragment_feed)
 
     abstract override val feedViewModel: FeedViewModel<String>
 
@@ -158,6 +167,33 @@ abstract class IllustFeedFragment(
     internal var boundHideLikeButton: Boolean? = null
 
     /**
+     * 本页是否允许显示「已关注画师」醒目标识（#1417）。默认开启（受全局设置门控）；
+     * 画师个人作品页与关注动态页覆写为 false，避免整页全是同一画师或 100% 已关注时的视觉噪音。
+     */
+    internal open val showFollowedAuthorMarker: Boolean
+        get() = true
+
+    internal val shouldShowFollowedAuthorMarker: Boolean
+        get() = showFollowedAuthorMarker && Shaft.sSettings.isShowFollowedAuthorBadge
+
+    /** 卡片最近一次绑定时的「显示已关注标记」开关状态，供 [onResume] 检测设置变更后局部重绑。 */
+    internal var boundShowFollowedAuthorMarker: Boolean? = null
+
+    private val followedAuthorMarkerStore: FollowedAuthorMarkerStore? by lazy(LazyThreadSafetyMode.NONE) {
+        requireContext().followedAuthorMarkerStoreOrNull()
+    }
+
+    /** 判断本页某条插画的作者是否应显示「已关注」标识（纯内存 O(1)，零 IO）。 */
+    internal fun isFollowedAuthorMarked(item: IllustFeedItem): Boolean {
+        if (!shouldShowFollowedAuthorMarker) return false
+        val store = followedAuthorMarkerStore ?: return false
+        return store.isFollowedAuthor(
+            author = item.illust.user,
+            trustAuthorField = poolableBeansOf(item).isNotEmpty(),
+        )
+    }
+
+    /**
      * 【调试】失效作品模拟在本页是否生效。默认关；只有两个收藏页（[ceui.pixiv.ui.collection.LikeIllustFeedFragment]
      * 与 [ceui.pixiv.ui.library.BookmarkLibraryFragment]）覆写成
      * [ceui.pixiv.ui.debug.DebugInvalidWorks.enabled]，也就是试验性页里那行 debug 开关。
@@ -195,6 +231,7 @@ abstract class IllustFeedFragment(
             .bind(viewLifecycleOwner, feedViewModel.uiState)
         observeMuteRevision()
         observeSnapshotRevision()
+        observeFollowedAuthorMarkerRevision()
         feedBinding.feedListView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
@@ -214,6 +251,13 @@ abstract class IllustFeedFragment(
         val bound = boundHideLikeButton
         if (bound != null && bound != hideLikeButton) {
             rebindAllIllustCards(PAYLOAD_ILLUST_LIKE_VISIBILITY_CHANGED)
+        }
+        if (shouldShowFollowedAuthorMarker) {
+            followedAuthorMarkerStore?.ensureStarted()
+        }
+        val boundFollowMarker = boundShowFollowedAuthorMarker
+        if (boundFollowMarker != null && boundFollowMarker != shouldShowFollowedAuthorMarker) {
+            rebindAllIllustCards(PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED)
         }
         val boundFake = boundFakeInvalidWorks
         if (boundFake != null && boundFake != fakeInvalidWorksEnabled) {
@@ -355,6 +399,9 @@ abstract class IllustFeedFragment(
     /** 本页卡片上一次渲染时的 [SnapshotIndex.revision]，见 [observeSnapshotRevision]。 */
     private var lastSnapshotRevision = SnapshotIndex.revision
 
+    /** 本页上一次响应的 [FollowedAuthorMarkerStore.revision]。 */
+    private var lastFollowMarkerRevision = -1L
+
     /**
      * 开关某条作品的屏蔽：写 [IllustMuteStore]（内存当帧生效、Room 的 `tag_mute_table` 异步落地，
      * 于是「屏蔽记录」页里能看到这一条），再让屏上那张卡当帧换成模糊图 + 粒子（或还原）。
@@ -433,6 +480,30 @@ abstract class IllustFeedFragment(
             lastSnapshotRevision = revision
             refreshVisibleSnapshotButtons(feedBinding.feedListView)
             (feedBinding.feedListView.layoutManager as? FeedIndexedLayoutManager)?.invalidateFeedIndex()
+        }
+    }
+
+    /**
+     * 订阅已关注标记中枢的版本号（纯 StateFlow）：当用户在详情页/画师页关注或取关作者，
+     * 或本地关注镜像预热完成时，仅对插画卡做局部 payload 重绑，不重发 Glide 图片请求。
+     */
+    private fun observeFollowedAuthorMarkerRevision() {
+        if (!showFollowedAuthorMarker) return
+        val store = followedAuthorMarkerStore ?: return
+        if (shouldShowFollowedAuthorMarker) {
+            store.ensureStarted()
+        }
+        lastFollowMarkerRevision = store.revision.value
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                store.revision.collect { revision ->
+                    if (revision == lastFollowMarkerRevision) return@collect
+                    lastFollowMarkerRevision = revision
+                    if (shouldShowFollowedAuthorMarker) {
+                        rebindAllIllustCards(PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED)
+                    }
+                }
+            }
         }
     }
 

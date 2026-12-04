@@ -1,5 +1,6 @@
 package ceui.pixiv.api
 
+import ceui.lisa.BuildConfig
 import ceui.lisa.activities.Shaft
 import ceui.lisa.http.AppApiProxyInterceptor
 import ceui.lisa.http.AppApiTimeouts
@@ -7,6 +8,7 @@ import ceui.lisa.http.CronetInterceptor
 import ceui.lisa.http.IPv4OnlyDns
 import ceui.lisa.http.WebApiTimeouts
 import ceui.pixiv.auth.AuthSessionManager
+import ceui.pixiv.auth.DebugAppAuthorization
 import ceui.pixiv.auth.MediaAuthSessionManager
 import ceui.pixiv.network.FanboxHeaderInterceptor
 import ceui.pixiv.network.HeaderInterceptor
@@ -14,21 +16,19 @@ import ceui.pixiv.network.OwnSearchLoadInterceptor
 import ceui.pixiv.network.RequestLogInterceptor
 import ceui.pixiv.network.TokenFetcherInterceptor
 import ceui.pixiv.network.WebHeaderInterceptor
+import ceui.pixiv.safe.auth.AuthRoutes
 import ceui.pixiv.safe.auth.BearerInterceptor
 import ceui.pixiv.safe.auth.SessionProvider
 import ceui.pixiv.safe.auth.TokenAuthenticator
 import ceui.pixiv.services.appServices
 import ceui.pixiv.session.SessionManager
-import ceui.pixiv.shaftapi.MediaApi
 import ceui.pixiv.shaftapi.ClientVersionInterceptor
+import ceui.pixiv.shaftapi.MediaApi
 import ceui.pixiv.shaftapi.MediaHttpTransport
 import ceui.pixiv.shaftapi.PixshaftApi
 import ceui.pixiv.shaftapi.ShaftHmac
 import ceui.pixiv.shaftapi.TranslateUserAgentInterceptor
-import java.net.InetAddress
-import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okio.Buffer
@@ -110,8 +110,7 @@ object Client {
         clientManager.createMoonAPIService(MoonAPI::class.java)
     }
 
-    // pixshaft-api (browse history). Real public domain + Let's Encrypt cert,
-    // so plain system DNS/TLS — no custom Dns like moonAPI needs.
+    // pixshaft-api (browse history).
     val pixshaft: PixshaftApi by lazy {
         clientManager.createPixshaftService(PixshaftApi::class.java)
     }
@@ -140,16 +139,10 @@ class ClientManager {
         const val WEB_API_HOST = "https://www.pixiv.net"
         const val NETEASY_API_HOST = "http://192.243.123.124:3000"
 
-        // moonAPI: self-hosted backend (settings sync, etc.)
-        // Hostname is virtual; resolved by custom OkHttp Dns to the real IP.
-        // To migrate IP / domain, update MOON_BACKEND_IP only.
-        const val MOON_API_HOST = "https://shaft.api:8443/"
-        const val MOON_BACKEND_HOSTNAME = "shaft.api"
-        const val MOON_BACKEND_IP = "111.229.197.181"
-
         // pixshaft-api: browse-history backend, real public domain.
         const val PIXSHAFT_API_HOST = "https://pixshaft.com/"
         const val MEDIA_API_HOST = "https://api.pixshaft.com/"
+        const val MOON_API_HOST = "${PIXSHAFT_API_HOST}moon/"
 
         // 服务端 TRANSLATE_UPSTREAM_TIMEOUT_MS 默认 90s，这里比它多留 30s，让「上游超时」
         // 以服务端的 504 到达，而不是客户端先断线变成一句含糊的 timeout。
@@ -279,12 +272,23 @@ class ClientManager {
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
+                .followRedirects(!BuildConfig.DEBUG)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 // PixShaft Auth V2 is independent from Pixiv OAuth. The application
                 // interceptor attaches/bootstraps our short access token; OkHttp's
                 // Authenticator performs one single-flight refresh after an
                 // authoritative 401 and returns one replay request.
-                .addInterceptor(BearerInterceptor(sessions))
+                .addInterceptor(
+                    BearerInterceptor(sessions) { url ->
+                        AuthRoutes.requiresSession(url.encodedPath) ||
+                            (
+                                baseUrl == PIXSHAFT_API_HOST && url.isHttps && url.host == "pixshaft.com" &&
+                                    url.port == 443 && DebugAppAuthorization.forUid(
+                                        ceui.pixiv.session.SessionManager.loggedInUid
+                                    ) != null && url.encodedPath == "/v1/config"
+                                )
+                    }
+                )
                 .authenticator(TokenAuthenticator(sessions))
                 .addInterceptor(TranslateUserAgentInterceptor())
                 // X-Shaft-Sign = HMAC-SHA256(被签消息, native SHAFT_EVENTS_HMAC)。签名规则集中在这里，
@@ -304,6 +308,16 @@ class ClientManager {
                 .addInterceptor { chain ->
                     val req = chain.request()
                     val path = req.url.encodedPath
+                    if (baseUrl == PIXSHAFT_API_HOST && req.url.isHttps && req.url.host == "pixshaft.com" &&
+                        req.url.port == 443 && path.startsWith("/v1/account/restore/")
+                    ) {
+                        val grant = DebugAppAuthorization.active()
+                        if (grant != null) {
+                            return@addInterceptor chain.proceed(
+                                req.newBuilder().header("X-Shaft-App-Authorization", grant.credential).build()
+                            )
+                        }
+                    }
                     val message =
                         when {
                             !ShaftHmac.isConfigured -> null
@@ -327,9 +341,9 @@ class ClientManager {
                     when {
                         path.endsWith("/v1/account/translate") ->
                             chain.withReadTimeout(PIXSHAFT_TRANSLATE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS).proceed(request)
-                        // The server gives both recap sources up to 10 seconds before returning partial data.
+                        // The server gives recap sources up to 15s (with cache/SWR + detached cold warm-up).
                         path == "/v1/year-in-review" ->
-                            chain.withReadTimeout(12, TimeUnit.SECONDS).proceed(request)
+                            chain.withReadTimeout(20, TimeUnit.SECONDS).proceed(request)
                         else -> chain.proceed(request)
                     }
                 }
@@ -398,28 +412,15 @@ class ClientManager {
     }
 
     fun <T> createMoonAPIService(service: Class<T>): T {
-        val moonDns =
-            object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> {
-                    return if (hostname == MOON_BACKEND_HOSTNAME) {
-                        listOf(InetAddress.getByName(MOON_BACKEND_IP))
-                    } else {
-                        Dns.SYSTEM.lookup(hostname)
-                    }
-                }
-            }
-
         val httpBuilder =
             OkHttpClient.Builder()
                 .connectTimeout(REQUIEST_TIME, TimeUnit.SECONDS)
                 .writeTimeout(REQUIEST_TIME, TimeUnit.SECONDS)
                 .readTimeout(REQUIEST_TIME, TimeUnit.SECONDS)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .dns(moonDns)
-                // 自建后端在国内,不走系统 HTTP 代理(Clash 等);
-                // 注意:这绕不过 Clash 的 TUN/VPN 模式,TUN 用户需要在 Clash 规则里
-                // 把 shaft.api / 111.229.197.181 设为 DIRECT。
-                .proxy(Proxy.NO_PROXY)
+                .followRedirects(false)
+                .addInterceptor(BearerInterceptor(AuthSessionManager))
+                .authenticator(TokenAuthenticator(AuthSessionManager))
         return Retrofit.Builder()
             .baseUrl(MOON_API_HOST)
             .addConverterFactory(GsonConverterFactory.create())

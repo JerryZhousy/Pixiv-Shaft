@@ -57,6 +57,7 @@ class TemplateRouteTest {
             "WATCH_LATER" to "稍后再看",
             "WEB_LINK" to "网页链接",
             "REFERRAL_PLAN" to "App推介计划",
+            "LOGIN_INVITE" to "我的邀请码",
             "YEAR_IN_REVIEW" to "YearInReview",
             "NANA7MI_USAGE" to "借号用量",
             "SETTINGS" to "设置",
@@ -199,6 +200,7 @@ class TemplateRouteTest {
             "SNAPSHOT_VIEW_CLASSIC" to "快照经典查看",
             "SNAPSHOT_COMMENTS" to "快照评论",
             "SNAPSHOT_BACKFILL" to "补齐收藏快照",
+            "DB_STALL_RECORDS" to "数据库耗时异常记录",
         )
     }
 }

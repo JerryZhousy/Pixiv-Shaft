@@ -30,6 +30,8 @@
 -keepclassmembers class ceui.pixiv.ui.user.RequestPlanImageUrls { <fields>; }
 -keepclassmembers class ceui.lisa.http.CloudFlareDNSResponse { <fields>; }
 -keepclassmembers class ceui.lisa.http.CloudFlareDNSResponse$* { <fields>; }
+-keep,allowobfuscation class ceui.lisa.http.DohEndpointItem
+-keepclassmembers class ceui.lisa.http.DohEndpointItem { <fields>; }
 
 # Retrofit also reflects generic response types. In full mode, keeping fields alone is not enough:
 # R8 may merge/remove a DTO class and rewrite Observable<Dto> or Continuation<Dto> to Object,
@@ -114,7 +116,7 @@
 -keepclassmembers class ceui.pixiv.db.** { <fields>; }
 -keepclassmembers class ceui.pixiv.download.StageStore$Manifest { <fields>; }
 -keepclassmembers class ceui.pixiv.ui.synonym.SynonymDictBackup$*Json { <fields>; }
--keepclassmembers class ceui.pixiv.ui.history.BrowseHistoryBackup$Payload { <fields>; }
+-keepclassmembers class ceui.pixiv.ui.history.BrowseHistoryBackup$PortableRecord { <fields>; }
 -keepclassmembers class ceui.pixiv.ui.history.BrowseHistoryBackup$RawBackup { <fields>; }
 -keepclassmembers class ceui.pixiv.ui.pinned.PreviewRoot { <fields>; }
 -keepclassmembers class ceui.pixiv.ui.pinned.PreviewTag { <fields>; }
@@ -172,7 +174,7 @@
 -keep,allowobfuscation class ceui.pixiv.snapshot.AutoSnapshotViewerPageSample
 -keep,allowobfuscation class ceui.pixiv.snapshot.AutoSnapshotViewerSessionSample
 -keep,allowobfuscation class ceui.pixiv.ui.synonym.SynonymDictBackup$*Json
--keep,allowobfuscation class ceui.pixiv.ui.history.BrowseHistoryBackup$Payload
+-keep,allowobfuscation class ceui.pixiv.ui.history.BrowseHistoryBackup$PortableRecord
 -keep,allowobfuscation class ceui.pixiv.ui.history.BrowseHistoryBackup$RawBackup
 -keep,allowobfuscation class ceui.pixiv.ui.pinned.PreviewRoot
 -keep,allowobfuscation class ceui.pixiv.ui.pinned.PreviewTag

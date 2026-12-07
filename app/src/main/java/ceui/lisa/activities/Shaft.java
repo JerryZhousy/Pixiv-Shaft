@@ -98,6 +98,7 @@ public class Shaft extends Application implements ServicesProvider {
     @Inject ceui.pixiv.db.discovery.ProfileManager profileManager;
     @Inject ceui.pixiv.db.discovery.DiscoveryPool discoveryPool;
     @Inject ceui.pixiv.actions.AccountOnlineReportOutbox accountOnlineReportOutbox;
+    @Inject dagger.Lazy<ceui.pixiv.ui.history.HistorySync> historySync;
     @Inject ceui.pixiv.nana7mi.host.ShaftNana7miSession nana7miSession;
     @Inject ceui.pixiv.actions.Nana7miSearchTelemetry nana7miSearchTelemetry;
     @Inject ceui.pixiv.config.RemoteAppConfig remoteAppConfig;
@@ -109,6 +110,8 @@ public class Shaft extends Application implements ServicesProvider {
     @Inject ceui.lisa.update.ApkDownloadManager apkDownloadManager;
     @Inject ceui.pixiv.analytics.Analytics analytics;
     @Inject ceui.lisa.http.CfPreferredEdgeController cfPreferredEdgeController;
+    @Inject ceui.pixiv.db.DbStallRecordStore dbStallRecordStore;
+    @Inject ceui.pixiv.db.DbStallBanner dbStallBanner;
 
     private EntityWrapper entityWrapper;
 
@@ -547,10 +550,13 @@ public class Shaft extends Application implements ServicesProvider {
         // 而不是只对之后新下载的生效。同样后台跑、跑完置标志、幂等。
         ceui.lisa.database.DownloadPageBackfill.runIfNeeded(this);
 
+        // v50 cardKey 列的一次性后台分批回填：避免在开库迁移里整表 UPDATE 重写数 GB 数据。
+        ceui.lisa.database.DownloadCardKeyBackfill.runIfNeeded(this);
+
         // 库「死锁 / 长排队」监测：量的是**真实调用**的耗时（见 DbCallTracker / DbTimingHelperFactory），
         // 不是定时探针 —— 没有调用在飞时一条定时器都不挂。单次调用超过 2s 就在当前页面弹一个
         // 不可取消的提示（带「复制日志」），库恢复后自动关闭。
-        ceui.pixiv.db.DbCallTracker.install();
+        ceui.pixiv.db.DbCallTracker.install(dbStallRecordStore, dbStallBanner);
 
         // 服务端基础配置（pixshaft-api /v1/config）：目前只有借号搜索总开关，让它出问题时
         // 能不发版关掉。拉取全在后台，读到的永远是内存里的最后一个已知值。
@@ -813,6 +819,12 @@ public class Shaft extends Application implements ServicesProvider {
         // /v1/account/online（仅隔离借号流程本身）。
         step("AccountOnlineReportOutbox", accountOnlineReportOutbox::start);
 
+        step("HistorySync", () -> {
+            if (sSettings.isCloudHistorySync() && sSettings.isCloudHistoryConsentShown()) {
+                historySync.get();
+            }
+        });
+
         // shaft-api-v2 chat WebSocket gateway. App-scoped — 一个 WebSocketManager
         // 全局复用,生命周期与进程一致(匿名协议没有"退登")。必须在
         // EventReporter.start 之后,因为 ShaftHmacAuthProvider 要靠
@@ -829,7 +841,8 @@ public class Shaft extends Application implements ServicesProvider {
                     currentActivity,
                     networkStateManager,
                     chatGateway,
-                    apkDownloadManager
+                    apkDownloadManager,
+                    dbStallBanner
             );
             // 冷启动时首个 onResume 早于 banner 系统就绪，那条「更新包已下好」的
             // 提示会在 onResume 里被跳过；这里补一次，免得它一直欠到用户下次切页。

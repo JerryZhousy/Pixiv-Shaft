@@ -10,18 +10,13 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import retrofit2.Response
 import retrofit2.http.Body
-import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-/**
- * pixshaft-api (https://pixshaft.com) — remote browse history for the logged-in
- * viewer. Field names match the server JSON exactly (snake_case) so the default
- * Gson converter maps them without @SerializedName.
- */
+/** Retrofit service for PixShaft API. */
 interface PixshaftApi {
 
     /** Always HTTP 426; exercises the real upgrade prompt without gating a live feature. */
@@ -33,46 +28,6 @@ interface PixshaftApi {
         @retrofit2.http.Tag account: SessionProvider,
         @Query("year") year: Int? = null,
     ): Response<YearInReviewReport>
-
-    @POST("v1/history/{uid}")
-    suspend fun reportHistory(
-        @Path("uid") uid: Long,
-        @Body body: HistoryReportBody,
-    ): HistoryReportAck
-
-    @GET("v1/history/{uid}")
-    suspend fun listHistory(
-        @Path("uid") uid: Long,
-        @Query("type") type: String?,
-        @Query("q") q: String?,
-        @Query("before") before: String?,
-        @Query("limit") limit: Int,
-    ): HistoryListResponse
-
-    @DELETE("v1/history/{uid}/{type}/{id}")
-    suspend fun deleteHistory(
-        @Path("uid") uid: Long,
-        @Path("type") type: String,
-        @Path("id") id: Long,
-    ): HistoryDeleteAck
-
-    @DELETE("v1/history/{uid}")
-    suspend fun clearHistory(
-        @Path("uid") uid: Long,
-        @Query("type") type: String?,
-    ): HistoryDeleteAck
-
-    /**
-     * Report the current browse-history cloud-sync toggle. Called on every flip
-     * (and once on login) so the admin console can list opted-out users — the
-     * settings blob goes to a different backend (moonAPI), so the server can't
-     * learn this any other way. Best-effort; unsigned like the rest of /v1/history.
-     */
-    @POST("v1/history/{uid}/sync-pref")
-    suspend fun reportHistorySyncPref(
-        @Path("uid") uid: Long,
-        @Body body: SyncPrefBody,
-    ): SyncPrefAck
 
     /**
      * 冷启动配置：客户端自己决定不了的开关（服务端 `src/app-config.js`）。
@@ -399,6 +354,35 @@ interface PixshaftApi {
         @Header("X-Shaft-Flavor") flavor: String,
         @Body body: ReferralActivityReq,
     ): Response<Unit>
+
+    // ── 登录邀请码 ────────────────────────────────────────────────────────
+    //
+    // validate 在登录前调用（无 Bearer）；redeem 与 me 强制走 Auth V2 Bearer，
+    // 并通过 SessionProvider Tag 钉死到发起请求的账号。
+
+    /** 登录前校验邀请码是否可用。不消耗次数、不需要登录态。 */
+    @POST("v1/invite-codes/validate")
+    suspend fun validateLoginInviteCode(
+        @Header("X-Shaft-Flavor") flavor: String,
+        @Body body: LoginInviteValidateReq,
+    ): Response<LoginInviteValidateResponse>
+
+    /** 登录或注册成功后兑换邀请码，直接发放 7 天 Pro 会员。 */
+    @POST("v1/invite-codes/redeem")
+    suspend fun redeemLoginInviteCode(
+        @Header("X-Shaft-Flavor") flavor: String,
+        @retrofit2.http.Tag account: SessionProvider,
+        @Body body: LoginInviteRedeemReq,
+    ): Response<LoginInviteRedeemResponse>
+
+    /** 获取当前账号的专属邀请码及其带来的登录/注册统计与明细。 */
+    @GET("v1/invite-codes/me")
+    suspend fun myLoginInviteCode(
+        @Header("X-Shaft-Flavor") flavor: String,
+        @retrofit2.http.Tag account: SessionProvider,
+        @Query("limit") limit: Int = 50,
+        @Query("offset") offset: Int = 0,
+    ): Response<LoginInviteMeResponse>
 }
 
 // ── 推介计划的线上模型 ────────────────────────────────────────────────────
@@ -491,6 +475,80 @@ data class ReferralActionResponse(
     val error: String? = null,
     /** `higher_tier_active` 时服务端顺延后的卡片有效期。 */
     val expiresAt: Long? = null,
+)
+
+// ── 登录邀请码的线上模型 ──────────────────────────────────────────────────
+
+data class LoginInviteValidateReq(val code: String)
+
+data class LoginInviteValidateResponse(
+    val valid: Boolean? = null,
+    val code: String? = null,
+    val plan: String? = null,
+    val days: Int? = null,
+    val error: String? = null,
+)
+
+data class LoginInviteRedeemReq(
+    val code: String,
+    val entryType: String = "login",
+    val uid: Long? = null,
+)
+
+data class LoginInviteRedeemResponse(
+    val redeemed: Boolean? = null,
+    val code: String? = null,
+    val inviterUid: Long? = null,
+    val entryType: String? = null,
+    val grantedPlan: String? = null,
+    val days: Int? = null,
+    val grantedUntil: Long? = null,
+    val redeemedAt: Long? = null,
+    val plan: Nana7miPlan? = null,
+    val error: String? = null,
+)
+
+data class LoginInviteStatsDto(
+    val total: Int? = null,
+    val login: Int? = null,
+    val signup: Int? = null,
+)
+
+data class LoginInviteBoundDto(
+    val code: String? = null,
+    val inviterUid: Long? = null,
+    val entryType: String? = null,
+    val plan: String? = null,
+    val days: Int? = null,
+    val grantedUntil: Long? = null,
+    val redeemedAt: Long? = null,
+)
+
+data class LoginInviteRecordDto(
+    val uid: Long? = null,
+    val name: String? = null,
+    val entryType: String? = null,
+    val plan: String? = null,
+    val days: Int? = null,
+    val redeemedAt: Long? = null,
+)
+
+data class LoginInviteMeResponse(
+    val uid: Long? = null,
+    val code: String? = null,
+    val disabled: Boolean? = null,
+    val status: String? = null,
+    val plan: String? = null,
+    val days: Int? = null,
+    val maxUses: Int? = null,
+    val usedCount: Int? = null,
+    val stats: LoginInviteStatsDto? = null,
+    val bound: LoginInviteBoundDto? = null,
+    val records: List<LoginInviteRecordDto>? = null,
+    val totalRecords: Int? = null,
+    val hasMore: Boolean? = null,
+    val serverTime: Long? = null,
+    val error: String? = null,
 )
 
 /**
@@ -597,6 +655,12 @@ data class AppConfigResponse(
      * 发真 PRO 天数的活动，不能因为「没被宣告过」就默认亮着。
      */
     val referralEnabled: Boolean? = null,
+    val historyV2Enabled: Boolean? = null,
+    val historyDeviceEnrollmentEnabled: Boolean? = null,
+    val historyFirstDeviceEnrollmentEnabled: Boolean? = null,
+    val historyLegacyUpgradeEnabled: Boolean? = null,
+    val historyRecoveryEnabled: Boolean? = null,
+    val historyRecoveryEmailEnabled: Boolean? = null,
     val serverTime: Long? = null,
 )
 
@@ -1448,55 +1512,6 @@ data class BindStatusResp(
 )
 
 data class BindDeleteAck(
-    val ok: Boolean = false,
-    val deleted: Int = 0,
-)
-
-data class SyncPrefBody(val enabled: Boolean)
-
-data class SyncPrefAck(
-    val uid: Long = 0L,
-    val enabled: Boolean = true,
-    val changes: Int = 0,
-    val updatedAt: Long = 0L,
-)
-
-data class HistoryReportBody(
-    val items: List<HistoryReportItem>,
-)
-
-data class HistoryReportItem(
-    val target_type: String,
-    val target_id: Long,
-    val payload: JsonElement?,
-    // 真实浏览时刻(ms)。服务端只在它比已存行更新时才覆盖/置顶,所以回填存量本地
-    // 历史不会把云端顺序刷成「刚刚看过」(#989)。null → 服务端打点(旧行为)。
-    val viewed_at: Long? = null,
-)
-
-data class HistoryReportAck(
-    val upserted: Int = 0,
-    val total: Int = 0,
-)
-
-data class HistoryListResponse(
-    val uid: Long = 0L,
-    val items: List<HistoryEntry> = emptyList(),
-    val nextCursor: String? = null,
-)
-
-data class HistoryEntry(
-    val target_type: String = "",
-    val target_id: Long = 0L,
-    val viewed_at: Long = 0L,
-    val view_count: Int = 0,
-    val title: String? = null,
-    val name: String? = null,
-    val thumb_url: String? = null,
-    val payload: JsonElement? = null,
-)
-
-data class HistoryDeleteAck(
     val ok: Boolean = false,
     val deleted: Int = 0,
 )

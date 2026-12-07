@@ -7,9 +7,13 @@ import androidx.appcompat.app.AppCompatActivity;
 import ceui.pixiv.utils.AppPaths;
 import com.google.gson.annotations.SerializedName;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+
+import ceui.lisa.http.DohEndpointItem;
 
 import ceui.lisa.helper.NavigationLocationHelper;
 import ceui.lisa.helper.ThemeHelper;
@@ -270,6 +274,9 @@ public class Settings {
     //默认 true，与历史行为保持一致（升级用户不会被静默关闭 DoH）
     private boolean useSecureDns = true;
 
+    //安全 DNS（DoH）自定义/排序列表；null 表示沿用默认内置列表
+    private List<DohEndpointItem> dohEndpoints = null;
+
     private boolean relatedIllustNoLimit = true;
 
     //图片加速代理（issue #865）。imageHostMode: 0=Pixiv 官方 1=pixiv.cat 2=pixiv.re 3=pixiv.nl 4=自定义反代；
@@ -346,12 +353,10 @@ public class Settings {
 
     private boolean saveViewHistory = true;
 
-    // 浏览记录云同步(pixshaft-api)。默认开启,但首次会弹一次同意框让用户选择是否关闭。
+    // 本机的云同步选择，使用云端前仍须验证账号归属。
     private boolean cloudHistorySync = true;
-    // 同意框是否已经弹过(每台设备一次)。
     private boolean cloudHistoryConsentShown = false;
-    // 存量本地历史回填(#989)的完成标记,每设备一次:0 = 未回填,非 0 = 已回填(值为当时的
-    // 登录 uid,仅作记录)。关云同步或导入历史备份时清零重跑。见 HistoryBackfill 类注释。
+    // 兼容旧版本备份格式。
     private long cloudHistoryBackfillDoneUid = 0L;
 
     private boolean r18DivideSave = false;
@@ -1147,6 +1152,14 @@ public class Settings {
 
     public void setUseSecureDns(boolean useSecureDns) {
         this.useSecureDns = useSecureDns;
+    }
+
+    public List<DohEndpointItem> getDohEndpoints() {
+        return dohEndpoints;
+    }
+
+    public void setDohEndpoints(List<DohEndpointItem> dohEndpoints) {
+        this.dohEndpoints = dohEndpoints == null ? null : new ArrayList<>(dohEndpoints);
     }
 
     public boolean isMainViewR18() {

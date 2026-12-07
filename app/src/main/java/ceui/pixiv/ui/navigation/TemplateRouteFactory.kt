@@ -43,6 +43,7 @@ import ceui.pixiv.plaza.ui.PlazaPostDetailFragment
 import ceui.pixiv.services.appServices
 import ceui.pixiv.snapshot.SnapshotBackfillFragment
 import ceui.pixiv.snapshot.SnapshotManagerFragment
+import ceui.pixiv.transfer.DeviceTransferFragment
 import ceui.pixiv.ui.account.AccountSwitchV3Fragment
 import ceui.pixiv.ui.account.EmailBackupV3Fragment
 import ceui.pixiv.ui.bulk.BulkSelectHandoff
@@ -59,7 +60,6 @@ import ceui.pixiv.ui.detail.ArtworkV3Fragment
 import ceui.pixiv.ui.detail.IllustSeriesFragment
 import ceui.pixiv.ui.detail.RelatedIllustFeedFragment
 import ceui.pixiv.ui.detail.frames.UgoiraFramesFragment
-import ceui.pixiv.ui.filter.ImageFilterFragment
 import ceui.pixiv.ui.discovery.DiscoveryFeedFragment
 import ceui.pixiv.ui.discovery.WebDiscoveryFragment
 import ceui.pixiv.ui.download.DownloadManagerV3Fragment
@@ -67,6 +67,7 @@ import ceui.pixiv.ui.dynamic.FollowingNovelFeedFragment
 import ceui.pixiv.ui.fanbox.FanboxHomeFragment
 import ceui.pixiv.ui.fanbox.FanboxPostDetailFragment
 import ceui.pixiv.ui.feature.FeatureFeedFragment
+import ceui.pixiv.ui.filter.ImageFilterFragment
 import ceui.pixiv.ui.flag.FlagDescFragment
 import ceui.pixiv.ui.flag.FlagReasonFragment
 import ceui.pixiv.ui.home.NiceFriendIllustFeedFragment
@@ -83,10 +84,10 @@ import ceui.pixiv.ui.novel.local.LocalLibraryFragment
 import ceui.pixiv.ui.novel.reader.NovelReaderV3Fragment
 import ceui.pixiv.ui.pinned.PinnedTabsFragment
 import ceui.pixiv.ui.prime.CorpusTagDetailFragment
+import ceui.pixiv.ui.prime.CorpusTagsFragment
 import ceui.pixiv.ui.prime.CorpusTopicAuthorsFragment
 import ceui.pixiv.ui.prime.CorpusTopicNavigation
 import ceui.pixiv.ui.prime.CorpusTopicUpdatesFragment
-import ceui.pixiv.ui.prime.CorpusTagsFragment
 import ceui.pixiv.ui.prime.PrimeTagDetailFragment
 import ceui.pixiv.ui.prime.PrimeTagsFragment
 import ceui.pixiv.ui.recommend.AI_ONLY
@@ -108,13 +109,12 @@ import ceui.pixiv.ui.recommend.WallpaperRankFragment
 import ceui.pixiv.ui.recommend.YearRankFragment
 import ceui.pixiv.ui.settings.AiTranslateSettingsFragment
 import ceui.pixiv.ui.settings.Aria2SettingsFragment
-import ceui.pixiv.transfer.DeviceTransferFragment
-import ceui.pixiv.ui.settings.WebDavSettingsFragment
 import ceui.pixiv.ui.settings.DownloadPathSettingsFragment
 import ceui.pixiv.ui.settings.ManageStorageSettingsFragment
 import ceui.pixiv.ui.settings.NovelHeaderSettingsFragment
 import ceui.pixiv.ui.settings.ThemeColorFeedFragment
 import ceui.pixiv.ui.settings.ViewerDismissTuningFragment
+import ceui.pixiv.ui.settings.WebDavSettingsFragment
 import ceui.pixiv.ui.synonym.SynonymDictFragment
 import ceui.pixiv.ui.translate.ComicTextDetectorDownloadFragment
 import ceui.pixiv.ui.translate.MangaOcrDownloadFragment
@@ -160,6 +160,7 @@ object TemplateRouteFactory {
                 ceui.pixiv.ui.referral.ReferralPlanFragment.newInstance(
                     intent.getStringExtra(ceui.pixiv.ui.referral.ReferralPlanFragment.ARG_CODE),
                 )
+            TemplateRoute.LOGIN_INVITE -> ceui.pixiv.ui.invite.MyInviteCodeFragment()
             TemplateRoute.YEAR_IN_REVIEW -> ceui.pixiv.ui.yearreview.YearInReviewFragment()
             TemplateRoute.LOGIN -> FragmentLogin()
             TemplateRoute.RELATED_ILLUSTS ->
@@ -442,7 +443,7 @@ object TemplateRouteFactory {
                 val wantsClassic = intent.getBooleanExtra(ceui.lisa.utils.Params.FLAG, false)
                 if (
                     !wantsClassic &&
-                        shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.ILLUST)
+                    shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.ILLUST)
                 ) {
                     ceui.pixiv.ui.library.BookmarkLibraryFragment.newInstance()
                 } else {
@@ -455,7 +456,7 @@ object TemplateRouteFactory {
                 val wantsClassic = intent.getBooleanExtra(ceui.lisa.utils.Params.FLAG, false)
                 if (
                     !wantsClassic &&
-                        shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.NOVEL)
+                    shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.NOVEL)
                 ) {
                     ceui.pixiv.ui.library.NovelBookmarkLibraryFragment.newInstance()
                 } else {
@@ -495,7 +496,7 @@ object TemplateRouteFactory {
                 val wantsClassic = intent.getBooleanExtra(ceui.lisa.utils.Params.FLAG, false)
                 if (
                     !wantsClassic &&
-                        shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.USER)
+                    shouldOpenBookmarkLibrary(ceui.pixiv.db.mirror.MirrorContentType.USER)
                 ) {
                     ceui.pixiv.ui.library.FollowingLibraryFragment.newInstance()
                 } else {
@@ -585,12 +586,26 @@ object TemplateRouteFactory {
             // 列表行点进来会带 peer_uid 再走一次这里，所以单聊页的打开方式和以前完全一样。
             TemplateRoute.CHAT -> {
                 val peerUid = intent.getLongExtra(TemplateActivity.EXTRA_CHAT_PEER_UID, 0L)
-                if (peerUid > 0L) DemoChatListFragment.newInstanceForPeer(peerUid)
-                else ChatRoomListFragment()
+                if (peerUid > 0L) {
+                    DemoChatListFragment.newInstanceForPeer(peerUid)
+                } else {
+                    ChatRoomListFragment()
+                }
             }
             // 显式「打开全员公屏」入口：会话列表点 Global 行用。不带 peer_uid 走 CHAT 会回到列表本身。
             TemplateRoute.CHAT_GLOBAL_ROOM -> DemoChatListFragment()
-            TemplateRoute.PLAZA -> PlazaFragment()
+            TemplateRoute.PLAZA -> PlazaFragment().apply {
+                val objId = intent.getLongExtra(PlazaFragment.ARG_OBJECT_ID, 0L)
+                val objType = intent.getStringExtra(PlazaFragment.ARG_OBJECT_TYPE)
+                val topic = intent.getStringExtra(PlazaFragment.ARG_TOPIC)
+                if (objId > 0L || !topic.isNullOrBlank()) {
+                    arguments = bundleOf(
+                        PlazaFragment.ARG_OBJECT_ID to objId,
+                        PlazaFragment.ARG_OBJECT_TYPE to objType,
+                        PlazaFragment.ARG_TOPIC to topic,
+                    )
+                }
+            }
             TemplateRoute.PLAZA_BLOCKS -> ceui.pixiv.plaza.ui.PlazaBlockedUsersFragment().apply {
                 arguments = bundleOf(
                     "mode" to "blocks",
@@ -618,6 +633,8 @@ object TemplateRouteFactory {
                                 intent.getStringExtra(PlazaComposeFragment.ARG_OBJECT_TYPE),
                             PlazaComposeFragment.ARG_REPLY_TO to
                                 intent.getLongExtra(PlazaComposeFragment.ARG_REPLY_TO, 0L),
+                            PlazaComposeFragment.ARG_TOPIC to
+                                intent.getStringExtra(PlazaComposeFragment.ARG_TOPIC),
                         )
                 }
             // 从广场卡片点 illust 缩略走这条;只带 ILLUST_ID, ArtworkV3ViewModel 自己按 id lazy load。
@@ -632,6 +649,7 @@ object TemplateRouteFactory {
             TemplateRoute.INFO_CATEGORY -> InfoCategoryListFragment()
             TemplateRoute.SNAPSHOT_MANAGER -> SnapshotManagerFragment()
             TemplateRoute.SNAPSHOT_BACKFILL -> SnapshotBackfillFragment()
+            TemplateRoute.DB_STALL_RECORDS -> ceui.pixiv.db.DbStallRecordsFragment()
             TemplateRoute.SNAPSHOT_VIEW ->
                 ArtworkV3Fragment.newInstanceSnapshot(
                     intent.requireString(SnapshotManagerFragment.ARG_SNAPSHOT_ID),

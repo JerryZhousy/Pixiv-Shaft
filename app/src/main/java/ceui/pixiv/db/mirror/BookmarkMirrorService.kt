@@ -8,6 +8,7 @@ import ceui.loxia.Novel
 import ceui.loxia.User
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.api.model.UserPreview
+import ceui.pixiv.db.DbCallTracker
 import ceui.pixiv.services.ServicesProvider
 import ceui.pixiv.services.SettingsProvider
 import ceui.pixiv.session.SessionManager
@@ -157,8 +158,8 @@ class BookmarkMirrorService internal constructor(
     private val engineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private val scope = CoroutineScope(
-        SupervisorJob() + engineDispatcher +
-            CoroutineExceptionHandler { _, t -> Timber.tag(TAG).e(t, "引擎协程崩溃(已吞)") }
+        SupervisorJob() + engineDispatcher + DbCallTracker.backgroundContextElement() +
+            CoroutineExceptionHandler { _, t -> Timber.tag(TAG).e(t, "引擎协程崩溃(已吞)") },
     )
 
     private val followingSnapshots by lazy {
@@ -313,7 +314,8 @@ class BookmarkMirrorService internal constructor(
     fun observeCount(shelf: BookmarkShelf): Flow<Int> = dao.observeCount(shelf.key)
 
     /** 这个账号名下**任一**书架的行数变化（页面可就地切书架，按 uid 订一次就够）。 */
-    fun observeOwnerCount(ownerUid: Long): Flow<Int> = dao.observeOwnerCount(ownerUid)
+    fun observeOwnerCount(ownerUid: Long): Flow<Int> =
+        dao.observeCountOfShelves(BookmarkShelf.allOf(ownerUid).map { it.key })
 
     /** 阻塞式读一份状态快照（调用方负责切 IO）。 */
     fun readState(shelf: BookmarkShelf): BookmarkMirrorStateEntity? = dao.findState(shelf.key)

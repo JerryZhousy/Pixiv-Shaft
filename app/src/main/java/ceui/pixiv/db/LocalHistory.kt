@@ -56,7 +56,7 @@ data class HistoryOperation(
     @PrimaryKey(autoGenerate = true) @ColumnInfo(name = "order_id") val orderId: Long = 0,
 )
 
-private const val LEGACY_WORK_TYPE = """
+internal const val LEGACY_WORK_TYPE = """
     CASE WHEN type = 1 THEN 'novel'
          WHEN illustJson LIKE '%"type":"manga"%' THEN 'manga'
          ELSE 'illust' END
@@ -71,15 +71,35 @@ private const val LEGACY_RECORDS = """
     FROM general_table WHERE :uid = 0 AND recordType = 3
 """
 
+private const val PAGE_CURSOR_FILTER = """
+    (:beforeTime IS NULL OR viewed_at < :beforeTime
+         OR (viewed_at = :beforeTime AND (target_type > :beforeType
+             OR (target_type = :beforeType AND target_id < :beforeId))))
+"""
+
+private const val PAGE_ORDER = """
+    ORDER BY viewed_at DESC, target_type ASC, target_id DESC LIMIT :limit
+"""
+
 private const val PAGE_FILTER = """
     target_type IN (:types)
     AND (:search IS NULL OR instr(lower(COALESCE(title, payload)), lower(:search)) > 0
                          OR instr(lower(name), lower(:search)) > 0
                          OR instr(CAST(target_id AS TEXT), :search) > 0)
-    AND (:beforeTime IS NULL OR viewed_at < :beforeTime
-         OR (viewed_at = :beforeTime AND (target_type > :beforeType
-             OR (target_type = :beforeType AND target_id < :beforeId))))
-    ORDER BY viewed_at DESC, target_type ASC, target_id DESC LIMIT :limit
+    AND """ + PAGE_CURSOR_FILTER + PAGE_ORDER
+
+private const val DEVICE_LEGACY_PAGE_FILTER = """
+    WHERE viewed_at BETWEEN (SELECT oldest FROM recent_floor) AND :upperTime
+      AND target_type IN (:types) AND """ + PAGE_CURSOR_FILTER + """
+      AND NOT EXISTS (
+          SELECT 1 FROM browse_history h
+          WHERE h.viewer_uid = :uid AND h.target_type = legacy.target_type AND h.target_id = legacy.target_id
+      )
+"""
+
+// A fixed type does not participate in the ordering, so the legacy time/id indexes can supply it.
+private const val FIXED_TYPE_PAGE_ORDER = """
+    ORDER BY viewed_at DESC, target_id DESC LIMIT :limit
 """
 
 @Dao
@@ -132,7 +152,17 @@ abstract class LocalHistoryDao {
         SELECT viewer_uid, target_type, target_id, viewed_at, title, payload, thumbnail_url, name FROM device
         WHERE """ + PAGE_FILTER
     )
-    abstract fun devicePage(
+    protected abstract fun deviceSearchPage(
+        uid: Long,
+        types: List<String>,
+        search: String,
+        beforeTime: Long?,
+        beforeType: String?,
+        beforeId: Long?,
+        limit: Int,
+    ): List<HistoryRecord>
+
+    fun devicePage(
         uid: Long,
         types: List<String>,
         search: String?,
@@ -140,15 +170,76 @@ abstract class LocalHistoryDao {
         beforeType: String?,
         beforeId: Long?,
         limit: Int,
+    ): List<HistoryRecord> =
+        if (search == null) {
+            deviceRecentPage(uid, types, beforeTime, beforeType, beforeId, limit, beforeTime ?: Long.MAX_VALUE)
+        } else {
+            deviceSearchPage(uid, types, search, beforeTime, beforeType, beforeId, limit)
+        }
+
+    // If recent filled the page, older legacy rows cannot appear in it. Keep the boundary
+    // timestamp inclusive so legacy rows tied with the cutoff can still take precedence.
+    @Query(
+        """
+        WITH recent AS (
+            SELECT * FROM browse_history
+            WHERE viewer_uid = :uid AND viewed_at <= :upperTime
+              AND target_type IN (:types) AND """ + PAGE_CURSOR_FILTER + PAGE_ORDER + """
+        ), recent_floor AS (
+            SELECT COALESCE(CASE WHEN COUNT(*) = :limit THEN MIN(viewed_at) END, -9223372036854775808) AS oldest
+            FROM recent
+        ), legacy_art AS (
+            SELECT 0 AS viewer_uid, """ + LEGACY_WORK_TYPE + """ AS target_type, illustID AS target_id,
+                   time AS viewed_at, NULL AS title, illustJson AS payload, NULL AS thumbnail_url, NULL AS name
+            FROM illust_table
+            WHERE :uid = 0 AND type <> 1 AND illustJson IS NOT NULL
+              AND ('illust' IN (:types) OR 'manga' IN (:types))
+        ), legacy_novel AS (
+            SELECT 0 AS viewer_uid, 'novel' AS target_type, illustID AS target_id,
+                   time AS viewed_at, NULL AS title, illustJson AS payload, NULL AS thumbnail_url, NULL AS name
+            FROM illust_table WHERE :uid = 0 AND type = 1 AND illustJson IS NOT NULL
+        ), legacy_user AS (
+            SELECT 0 AS viewer_uid, 'user' AS target_type, id AS target_id,
+                   updatedTime AS viewed_at, NULL AS title, json AS payload, NULL AS thumbnail_url, NULL AS name
+            FROM general_table WHERE :uid = 0 AND recordType = 3
+        )
+        SELECT * FROM (
+            SELECT * FROM recent
+            UNION ALL
+            SELECT * FROM (
+                SELECT legacy.* FROM legacy_art legacy
+                """ + DEVICE_LEGACY_PAGE_FILTER + PAGE_ORDER + """
+            )
+            UNION ALL
+            SELECT * FROM (
+                SELECT legacy.* FROM legacy_novel legacy
+                """ + DEVICE_LEGACY_PAGE_FILTER + FIXED_TYPE_PAGE_ORDER + """
+            )
+            UNION ALL
+            SELECT * FROM (
+                SELECT legacy.* FROM legacy_user legacy
+                """ + DEVICE_LEGACY_PAGE_FILTER + FIXED_TYPE_PAGE_ORDER + """
+            )
+        )
+        """ + PAGE_ORDER
+    )
+    protected abstract fun deviceRecentPage(
+        uid: Long,
+        types: List<String>,
+        beforeTime: Long?,
+        beforeType: String?,
+        beforeId: Long?,
+        limit: Int,
+        upperTime: Long,
     ): List<HistoryRecord>
 
     @Query(
         """
-        SELECT * FROM browse_history
+        SELECT viewed_at FROM browse_history
         WHERE viewer_uid = :uid AND target_type = :type AND target_id = :id
     """
     )
-    protected abstract fun find(uid: Long, type: String, id: Long): HistoryRecord?
+    protected abstract fun viewedAt(uid: Long, type: String, id: Long): Long?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract fun put(record: HistoryRecord)
@@ -172,9 +263,17 @@ abstract class LocalHistoryDao {
     }
 
     @Transaction
-    open fun record(record: HistoryRecord, operation: HistoryOperation?): Boolean {
-        val old = find(record.viewerUid, record.targetType, record.targetId)
-        if (old != null && old.viewedAt > record.viewedAt) return false
+    open fun record(
+        record: HistoryRecord,
+        operation: HistoryOperation?,
+        keepExistingOnTie: Boolean = false,
+    ): Boolean {
+        val previousTime = viewedAt(record.viewerUid, record.targetType, record.targetId)
+        if (previousTime != null &&
+            (previousTime > record.viewedAt || (keepExistingOnTie && previousTime == record.viewedAt))
+        ) {
+            return false
+        }
         put(record)
         if (operation != null) enqueue(operation)
         return true

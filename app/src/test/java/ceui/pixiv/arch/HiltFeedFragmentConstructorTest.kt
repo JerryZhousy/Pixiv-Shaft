@@ -1,14 +1,21 @@
 package ceui.pixiv.arch
 
 import androidx.fragment.app.Fragment
+import ceui.pixiv.community.ui.CommunityFollowsFragment
+import ceui.pixiv.plaza.ui.PlazaFragment
 import ceui.pixiv.testing.HiltRobolectricTestApplication
+import ceui.pixiv.ui.artlist.ArtlistDetailFragment
+import ceui.pixiv.ui.artlist.ArtlistsFragment
 import ceui.pixiv.ui.home.RecmdIllustFeedFragment
 import ceui.pixiv.ui.home.RecmdMangaFeedFragment
 import ceui.pixiv.ui.library.FollowingLibraryFragment
 import ceui.pixiv.ui.library.NovelBookmarkLibraryFragment
+import ceui.pixiv.ui.notification.CommunityNotificationFragment
 import ceui.pixiv.ui.prime.CorpusTopicAuthorsFragment
 import ceui.pixiv.ui.search.SearchIllustFeedFragment
 import ceui.pixiv.ui.search.SearchNovelFeedFragment
+import ceui.pixiv.ui.user.UserCommunityArtlistsFragment
+import ceui.pixiv.ui.user.UserCommunityPlazaFragment
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +41,13 @@ class HiltFeedFragmentConstructorTest {
             NovelBookmarkLibraryFragment(),
             RecmdIllustFeedFragment(),
             RecmdMangaFeedFragment(),
+            CommunityNotificationFragment(),
+            CommunityFollowsFragment(),
+            PlazaFragment(),
+            ArtlistsFragment(),
+            ArtlistDetailFragment(),
+            UserCommunityArtlistsFragment.newInstance(42L),
+            UserCommunityPlazaFragment.newInstance(42L),
         )
 
         for (fragment in instances) {

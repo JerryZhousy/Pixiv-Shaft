@@ -238,6 +238,8 @@ public class Settings {
     //入口在设置页「过滤已收藏」弹窗；开关变化时由 RecmdIllustFeedFragment 就地上下屏，不重新拉数据。
     private boolean filterRecmdBookmarked = false;
 
+    private boolean filterUserWorksBookmarked = false;
+
     //屏蔽，不显示AI创作的作品，默认不屏蔽
     private boolean deleteAIIllust = false;
 
@@ -423,6 +425,9 @@ public class Settings {
     private String fileNameJson = "";
 
     private String rootPathUri = "";
+
+    /** 「导出为 PDF」的默认保存目录（SAF tree URI）；空表示每次导出都让用户选。 */
+    private String pdfExportUri = "";
 
     private int downloadWay = 0; //0传统模式，保存到Pictures目录下。    1 SAF模式保存到自选目录下
 
@@ -756,6 +761,14 @@ public class Settings {
         this.rootPathUri = rootPathUri;
     }
 
+    public String getPdfExportUri() {
+        return TextUtils.isEmpty(pdfExportUri) ? "" : pdfExportUri;
+    }
+
+    public void setPdfExportUri(String pdfExportUri) {
+        this.pdfExportUri = pdfExportUri;
+    }
+
     public String getNovelPath() {
         return TextUtils.isEmpty(novelPath) ? FILE_LOG_PATH : novelPath;
     }
@@ -882,6 +895,14 @@ public class Settings {
 
     public void setFilterRecmdBookmarked(boolean filterRecmdBookmarked) {
         this.filterRecmdBookmarked = filterRecmdBookmarked;
+    }
+
+    public boolean isFilterUserWorksBookmarked() {
+        return filterUserWorksBookmarked;
+    }
+
+    public void setFilterUserWorksBookmarked(boolean filterUserWorksBookmarked) {
+        this.filterUserWorksBookmarked = filterUserWorksBookmarked;
     }
 
     public boolean isDeleteAIIllust() {

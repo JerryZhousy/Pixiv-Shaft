@@ -102,6 +102,9 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
     @Inject RemoteAppConfig remoteAppConfig;
     @Inject ProfileManager profileManager;
     @Inject ceui.pixiv.login.LoginInviteRedemptionManager loginInviteRedemptionManager;
+    @Inject ceui.pixiv.community.CommunityCenter communityCenter;
+    @Nullable private TextView drawerNotificationBadgeView = null;
+    private int communityUnreadCount = 0;
 
     public static final String[] ALL_SELECT_WAY = new String[] {"图库选图", "文件管理器选图"};
     private static final int REQUEST_CODE_LOCAL_MANGA = 10087;
@@ -287,6 +290,8 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
             });
         }
         ceui.pixiv.ui.invite.LoginInviteSuccessDialog.bind(this, loginInviteRedemptionManager);
+        ceui.pixiv.community.CommunityUnreadObserver.bind(
+                this, communityCenter, this::updateCommunityUnreadBadge);
 
         // 侧边栏账号区完全由会话驱动：observe 在 onStart 先回放当前账号完成首绑,
         // 之后登录/切号/编辑资料/前台静默同步的每次写回都会自动重绑,不再需要
@@ -1151,6 +1156,7 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
 
         LinearLayout sections = baseBind.drawerSections;
         sections.removeAllViews();
+        drawerNotificationBadgeView = null;
 
         // 「浏览与发现」独立小组已撤:发现内容(最新/热度标签/特辑/本月收藏/当前最热)已铺进
         // 「发现」tab 的内容货架,「置顶标签」是用户自己钉的标签、并入「我的」;「发现」(算法流)
@@ -1174,6 +1180,10 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
                     new DrawerEntry(R.id.novel_markers, R.string.core_string_novel_marker),
                     new DrawerEntry(R.id.follow_user, R.string.string_321),
                     new DrawerEntry(R.id.nav_fans, R.string.string_322),
+                    new DrawerEntry(
+                            R.id.nav_community_follows,
+                            R.string.community_follows_entry,
+                            !isLite),
                 });
 
         // 「搜索按热度排序」分组:用量查询与领取体验卡的推介计划放在一起。
@@ -1272,7 +1282,10 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
                     .setImageResource(DrawerIconCatalog.iconFor(entry.id));
             ((TextView) row.findViewById(R.id.drawer_row_title)).setText(entry.titleRes);
             TextView badge = row.findViewById(R.id.drawer_row_badge);
-            if (entry.badge != null) {
+            if (entry.id == R.id.nav_notifications) {
+                drawerNotificationBadgeView = badge;
+                applyNotificationBadge(badge, communityUnreadCount);
+            } else if (entry.badge != null) {
                 badge.setText(entry.badge);
                 badge.setVisibility(View.VISIBLE);
             }
@@ -1285,6 +1298,26 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
                     });
             parent.addView(row);
         }
+    }
+
+    private void updateCommunityUnreadBadge(int unreadCount) {
+        communityUnreadCount = Math.max(0, unreadCount);
+        if (drawerNotificationBadgeView != null) {
+            applyNotificationBadge(drawerNotificationBadgeView, communityUnreadCount);
+        }
+    }
+
+    private void applyNotificationBadge(@NonNull TextView badge, int unreadCount) {
+        if (unreadCount <= 0) {
+            badge.setVisibility(View.GONE);
+            return;
+        }
+        badge.setText(unreadCount > 99 ? "99+" : String.valueOf(unreadCount));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(99));
+        bg.setColor(ceui.pixiv.community.CommunityUnreadObserver.BADGE_RED_COLOR);
+        badge.setBackground(bg);
+        badge.setVisibility(View.VISIBLE);
     }
 
     private int dp(int value) {
@@ -1391,6 +1424,9 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
             intent = new Intent(mContext, TemplateActivity.class);
             intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.MY_FOLLOWING.key);
             intent.putExtra("hideStatusBar", false);
+        } else if (id == R.id.nav_community_follows) {
+            intent = new Intent(mContext, TemplateActivity.class);
+            intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.COMMUNITY_FOLLOWS.key);
         } else if (id == R.id.nav_current_hot) {
             intent = new Intent(mContext, TemplateActivity.class);
             intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.RECENT_RECOMMEND.key);
@@ -1650,6 +1686,7 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         buildDrawerMenu();
         // 「平板适配排版」可能刚在设置里切过，按当前开关重选底栏 / 侧栏(没变时是 no-op)
         applyNavigationMode(getResources().getConfiguration());
+        ceui.pixiv.community.CommunityUnreadObserver.refreshNow(this, communityCenter);
         if (baseBind.navigationRail != null) {
             baseBind.navigationRail.updateMenuAvatar();
         }

@@ -448,6 +448,10 @@ public class Settings {
 
     private boolean autoDownloadAfterStar = false; // 收藏后自动下载
 
+    // 收藏后自动移出「稍后再看」：作品在稍后再看里时，收藏（点赞）即视为看完了，从列表摘掉。
+    // 默认开启——不摘的话稍后再看会慢慢堆成第二个收藏夹。
+    private boolean autoRemoveWatchLaterAfterStar = true;
+
     private volatile boolean autoSnapshotOnBookmark = false; // 试验性：收藏时生成离线快照
     private volatile boolean autoSnapshotOnFollowingChange = false;
 
@@ -1453,6 +1457,14 @@ public class Settings {
 
     public void setAutoDownloadAfterStar(boolean autoDownloadAfterStar) {
         this.autoDownloadAfterStar = autoDownloadAfterStar;
+    }
+
+    public boolean isAutoRemoveWatchLaterAfterStar() {
+        return autoRemoveWatchLaterAfterStar;
+    }
+
+    public void setAutoRemoveWatchLaterAfterStar(boolean autoRemoveWatchLaterAfterStar) {
+        this.autoRemoveWatchLaterAfterStar = autoRemoveWatchLaterAfterStar;
     }
 
     public boolean isAutoSnapshotOnBookmark() {

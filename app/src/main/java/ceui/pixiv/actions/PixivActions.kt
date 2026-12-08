@@ -6,6 +6,7 @@ import ceui.pixiv.api.model.Illust
 import ceui.lisa.utils.Params
 import ceui.lisa.models.ObjectSpec
 import ceui.pixiv.services.appServices
+import ceui.pixiv.services.ServicesProvider
 import ceui.pixiv.api.model.AccountResponse
 import ceui.loxia.Novel
 import ceui.pixiv.cache.ObjectPool
@@ -703,6 +704,7 @@ object PixivActions {
         ObjectPool.markViewerStateTrusted(illustId, ObjectSpec.Illust)
 
         publishReaction(ContentReactionChanged.IllustBookmark(illustId, bookmark))
+        if (bookmark) dropFromWatchLater(illustId, novel = false)
     }
 
     /**
@@ -729,6 +731,38 @@ object PixivActions {
             )
         }
         publishReaction(ContentReactionChanged.NovelBookmark(novelId, bookmark))
+        if (bookmark) dropFromWatchLater(novelId, novel = true)
+    }
+
+    /**
+     * 「收藏即处理完毕」：收藏一幅本来就躺在「稍后再看」里的作品时，把它从那张表里摘掉。
+     *
+     * 用户往稍后再看里塞作品，意思是「回头再看」；点了收藏就说明已经看过、并且决定留下，
+     * 这条待办就算完了。不摘的话稍后再看会慢慢变成第二个收藏夹，用户还得自己一条条删。
+     *
+     * 挂在两个 `write*BookmarkLocally` 里而不是各入口各写一遍：收藏的入口有详情页胶囊、
+     * feed 卡片、长按菜单、按标签收藏、小说阅读器、批量选择页，逐个补迟早漏一个。
+     *
+     * 只在**收藏**这一侧触发。取消收藏不把条目塞回稍后再看；队列终态失败回滚时传的是相反的值，
+     * 同样走不到这里（代价是回滚后那一条不会自己回到列表里，用户重新加一次即可）。
+     *
+     * 开关见「设置 · 收藏与互动」，默认开启。
+     */
+    private fun dropFromWatchLater(entityId: Long, novel: Boolean) {
+        if (entityId <= 0L) return
+        // 纯 JVM 单测里 sSettings / sContext 都可能是空的（这两个写方法本身只碰 ObjectPool 与事件总线），
+        // 摘稍后再看是锦上添花，缺宿主服务时静默跳过，别把收藏这条主路径带崩。
+        if (Shaft.sSettings?.isAutoRemoveWatchLaterAfterStar != true) return
+        val context = Shaft.getContext() ?: return
+        val wrapper = (context.applicationContext as? ServicesProvider)?.entityWrapper ?: return
+        // 内存 id 集合是 O(1) 读，绝大多数收藏都不在稍后再看里，先判再删可以省掉一次 IO。
+        if (novel) {
+            if (wrapper.isNovelInWatchLater(entityId)) {
+                wrapper.removeNovelFromWatchLater(context, entityId)
+            }
+        } else if (wrapper.isInWatchLater(entityId)) {
+            wrapper.removeFromWatchLater(context, entityId)
+        }
     }
 
     /**

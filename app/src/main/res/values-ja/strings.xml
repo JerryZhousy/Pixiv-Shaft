@@ -955,6 +955,8 @@
     <string name="string_455">AI作品を別のフォルダーに保存</string>
     <string name="string_456">ブックマーク後に作者を自動フォロー</string>
     <string name="auto_download_after_star">ブックマーク後に自動ダウンロード</string>
+    <string name="auto_remove_watch_later_after_star">ブックマーク後に後で見るから自動削除</string>
+    <string name="auto_remove_watch_later_after_star_desc">「後で見る」の作品をブックマークすると、リストから自動的に削除します</string>
     <string name="terms_of_service">利用規約</string>
     <string name="privacy_policy">プライバシーポリシー</string>
     <string name="landing_terms_base">%sと%sに同意する</string>

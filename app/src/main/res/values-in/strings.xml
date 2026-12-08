@@ -950,6 +950,8 @@
     <string name="string_455">Unduh karya AI ke folder terpisah</string>
     <string name="string_456">Ikuti pembuat otomatis setelah bookmark</string>
     <string name="auto_download_after_star">Unduh otomatis setelah bookmark</string>
+    <string name="auto_remove_watch_later_after_star">Hapus dari Tonton Nanti setelah bookmark</string>
+    <string name="auto_remove_watch_later_after_star_desc">Karya di Tonton Nanti otomatis dihapus dari daftar saat di-bookmark</string>
     <string name="terms_of_service">Ketentuan Layanan</string>
     <string name="privacy_policy">Kebijakan Privasi</string>
     <string name="landing_terms_base">Selamat datang! Dengan melanjutkan, Anda menyetujui %s Shaft dan mengonfirmasi telah membaca %s kami.</string>

@@ -954,6 +954,8 @@
     <string name="string_455">AI 作品下載至另一目錄</string>
     <string name="string_456">收藏後自動關注作者</string>
     <string name="auto_download_after_star">收藏後自動下載</string>
+    <string name="auto_remove_watch_later_after_star">收藏後自動移出稍後再看</string>
+    <string name="auto_remove_watch_later_after_star_desc">在稍後再看裡的作品被收藏時，自動從清單中移除</string>
     <string name="terms_of_service">服務條款</string>
     <string name="privacy_policy">隱私政策</string>
     <string name="landing_terms_base">歡迎使用！繼續即表示你同意 Shaft 的 %s 並且確認已閱讀我們的 %s.</string>

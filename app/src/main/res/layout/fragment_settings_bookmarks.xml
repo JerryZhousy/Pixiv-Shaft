@@ -234,6 +234,29 @@
 
             </RelativeLayout>
 
+            <!-- 收藏即视为「稍后再看」这条待办完成：收藏时把该作品从稍后再看里摘掉。 -->
+            <RelativeLayout
+                android:id="@+id/auto_remove_watch_later_after_star_rela"
+                style="@style/M3SetRow"
+                android:background="@drawable/wit_row_mid">
+
+                <LinearLayout style="@style/M3SetTexts">
+
+                    <TextView
+                        style="@style/M3SetTitle"
+                        android:text="@string/auto_remove_watch_later_after_star" />
+
+                    <TextView
+                        style="@style/M3SetDesc"
+                        android:text="@string/auto_remove_watch_later_after_star_desc" />
+                </LinearLayout>
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/auto_remove_watch_later_after_star"
+                    style="@style/M3SetSwitch" />
+
+            </RelativeLayout>
+
             <RelativeLayout
                 android:id="@+id/download_auto_post_like_rela"
                 style="@style/M3SetRow"

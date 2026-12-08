@@ -955,6 +955,8 @@
     <string name="string_455">Скачивать работы ИИ в отдельную папку</string>
     <string name="string_456">Автоматически подписываться на автора после добавления в закладки</string>
     <string name="auto_download_after_star">Автоматически скачивать после добавления в закладки</string>
+    <string name="auto_remove_watch_later_after_star">Удалять из «Посмотреть позже» после добавления в закладки</string>
+    <string name="auto_remove_watch_later_after_star_desc">Работа из «Посмотреть позже» удаляется из списка, когда вы добавляете её в закладки</string>
     <string name="terms_of_service">Условия использования</string>
     <string name="privacy_policy">Политика конфиденциальности</string>
     <string name="landing_terms_base">Добро пожаловать! Продолжая, вы принимаете %s Shaft и подтверждаете, что прочитали %s.</string>

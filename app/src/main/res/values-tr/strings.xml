@@ -955,6 +955,8 @@
     <string name="string_455">AI eserlerini ayrı klasöre kaydet</string>
     <string name="string_456">Yer imine ekledikten sonra yazarı otomatik takip et</string>
     <string name="auto_download_after_star">Yer imine ekledikten sonra otomatik indir</string>
+    <string name="auto_remove_watch_later_after_star">Yer imine ekleyince Sonra İzle\'den kaldır</string>
+    <string name="auto_remove_watch_later_after_star_desc">Sonra İzle listesindeki bir çalışma yer imine eklendiğinde listeden otomatik kaldırılır</string>
     <string name="terms_of_service">Hizmet Şartları</string>
     <string name="privacy_policy">Gizlilik Politikası</string>
     <string name="landing_terms_base">Hoş geldiniz! Devam ederek Shaft\'ın %s belgesini kabul etmiş ve %s belgemizi okuduğunuzu onaylamış olursunuz.</string>

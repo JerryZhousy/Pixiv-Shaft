@@ -152,6 +152,19 @@ public class FragmentSettingsBookmarks extends SettingsPageFragment<FragmentSett
         baseBind.autoDownloadAfterStarRela.setOnClickListener(v ->
                 baseBind.autoDownloadAfterStar.performClick());
 
+        // 收藏即视为「稍后再看」这条待办完成（见 PixivActions.dropFromWatchLater）。
+        baseBind.autoRemoveWatchLaterAfterStar.setChecked(Shaft.sSettings.isAutoRemoveWatchLaterAfterStar());
+        baseBind.autoRemoveWatchLaterAfterStar.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                Shaft.sSettings.setAutoRemoveWatchLaterAfterStar(isChecked);
+                Common.showToast(getString(R.string.string_428));
+                Local.setSettings(Shaft.sSettings);
+            }
+        });
+        baseBind.autoRemoveWatchLaterAfterStarRela.setOnClickListener(v ->
+                baseBind.autoRemoveWatchLaterAfterStar.performClick());
+
         baseBind.downloadAutoPostLike.setChecked(Shaft.sSettings.isAutoPostLikeWhenDownload());
         baseBind.downloadAutoPostLike.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override

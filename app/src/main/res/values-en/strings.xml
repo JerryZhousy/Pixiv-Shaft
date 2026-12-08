@@ -955,6 +955,8 @@
     <string name="string_455">AI works download to another directory</string>
     <string name="string_456">Follow author automatically after bookmarking</string>
     <string name="auto_download_after_star">Download automatically after bookmarking</string>
+    <string name="auto_remove_watch_later_after_star">Remove from Watch Later after bookmarking</string>
+    <string name="auto_remove_watch_later_after_star_desc">When you bookmark a work in Watch Later, it is removed from the list automatically</string>
     <string name="terms_of_service">Terms of Service</string>
     <string name="privacy_policy">Privacy Policy</string>
     <string name="landing_terms_base">Welcome! By continuing, you agree to Shaft\'s %s and confirm you\'ve read our %s.</string>

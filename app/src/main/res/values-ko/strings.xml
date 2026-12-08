@@ -955,6 +955,8 @@
     <string name="string_455">AI 작품 을 다른 디 렉 터 리 에 다운로드</string>
     <string name="string_456">북마크 후 작가 자동 팔로우</string>
     <string name="auto_download_after_star">북마크 후 자동 다운로드</string>
+    <string name="auto_remove_watch_later_after_star">북마크 후 나중에 보기에서 자동 삭제</string>
+    <string name="auto_remove_watch_later_after_star_desc">나중에 보기에 있는 작품을 북마크하면 목록에서 자동으로 삭제됩니다</string>
     <string name="terms_of_service">서비스 약관</string>
     <string name="privacy_policy">개인정보 처리방침</string>
     <string name="landing_terms_base">환영합니다! 계속하면 Shaft의 %s에 동의하고 %s을(를) 읽었음을 확인하게 됩니다.</string>

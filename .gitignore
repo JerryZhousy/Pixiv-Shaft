@@ -23,3 +23,5 @@ ncnn.zip
 /.agents/skills/pixiv-*/
 *.pepk
 /docs/tablet-design/*.png
+# 本机 AI 助手的工作区备忘（项目上下文/日志），不属于代码
+/.workbuddy-ai/

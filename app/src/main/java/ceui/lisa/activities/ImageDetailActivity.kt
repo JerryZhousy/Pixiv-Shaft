@@ -22,7 +22,6 @@ import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentPagerAdapter
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager.widget.ViewPager
@@ -123,12 +122,11 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
     var snapshotUgoira: OfflineUgoira? = null
         private set
 
-    // Bind directly to this activity's Application rather than defaultViewModelProviderFactory,
-    // which delegates to AndroidViewModelFactory.getInstance() and can reuse a stale Application
-    // cached across Robolectric tests in the same SDK sandbox.
-    private val translationViewModel by viewModels<ImageTranslationViewModel>(
-        factoryProducer = { ViewModelProvider.AndroidViewModelFactory(application) },
-    )
+    // 走 @AndroidEntryPoint 的默认工厂（HiltViewModelFactory）。显式传 AndroidViewModelFactory
+    // 会跳过 Hilt：ImageTranslationViewModel 是 @HiltViewModel + @Inject constructor，没有无参构造，
+    // AndroidViewModelFactory 只处理 AndroidViewModel 子类，其余回落 NewInstanceFactory 反射
+    // newInstance → NoSuchMethodException。
+    private val translationViewModel by viewModels<ImageTranslationViewModel>()
 
     @Inject lateinit var mangaBatchTranslateCenter: MangaBatchTranslateCenter
 

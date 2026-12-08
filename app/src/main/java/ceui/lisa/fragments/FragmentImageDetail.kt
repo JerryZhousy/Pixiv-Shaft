@@ -13,7 +13,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import ceui.lisa.R
@@ -91,13 +90,15 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
     private var saveName: String? = null
     private val viewModel by
         viewModels<ToggleToolnarViewModel>(ownerProducer = { requireActivity() })
-    // Bind directly to the host activity's Application rather than defaultViewModelProviderFactory,
-    // avoiding AndroidViewModelFactory's static singleton caching a stale Application across tests.
+    // 必须走宿主的 defaultViewModelProviderFactory（@AndroidEntryPoint 下就是 Hilt 生成的
+    // HiltViewModelFactory）。这里曾经显式传 AndroidViewModelFactory 来绕开 Robolectric 里
+    // AndroidViewModelFactory.getInstance() 缓存旧 Application 的问题，但
+    // ImageTranslationViewModel 已经改成 @HiltViewModel + @Inject constructor(app, batchCenter, models)，
+    // 没有无参构造：AndroidViewModelFactory 只认 AndroidViewModel 子类，其余回落 NewInstanceFactory
+    // 反射 newInstance → NoSuchMethodException → 进程崩掉。插画 pager 和 TemplateActivity 的
+    // IMAGE_DETAIL 路由（小说封面大图）都开这一页，所以两边同时中招。
     private val translationViewModel by
-        viewModels<ImageTranslationViewModel>(
-            ownerProducer = { requireActivity() },
-            factoryProducer = { ViewModelProvider.AndroidViewModelFactory(requireActivity().application) },
-        )
+        viewModels<ImageTranslationViewModel>(ownerProducer = { requireActivity() })
     private var isAnimated: Boolean = false
     private var isScaleMax: Boolean = false
 

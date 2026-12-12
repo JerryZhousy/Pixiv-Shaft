@@ -10,6 +10,7 @@ import ceui.lisa.network.ShaftApiV2
 import ceui.lisa.network.ShaftApiV2Client
 import ceui.lisa.utils.Params
 import ceui.loxia.User
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.api.model.UserPreview
 import ceui.pixiv.feeds.FeedItem
@@ -50,6 +51,8 @@ class ArtistRankFeedFragment : UserFeedFragment(
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
 
     // 只认 avg，其余（含缺参）一律回落 total——对齐 legacy initBundle 的兜底。
@@ -71,10 +74,10 @@ class ArtistRankFeedFragment : UserFeedFragment(
         super.canLoadMore(state) && !isRankPreviewGated(gateRoute, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(gateRoute, entitlements, visibleItems, state)
+        applyRankPreviewGate(gateRoute, entitlements, analytics, visibleItems, state)
 
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> =
-        super.onCreateRenderers() + rankUpgradeFooterRenderer {
+        super.onCreateRenderers() + rankUpgradeFooterRenderer(analytics, entitlements) {
             showRankUpgradeSheet(it.route, previewCount = it.previewCount)
         }
 
@@ -85,7 +88,7 @@ class ArtistRankFeedFragment : UserFeedFragment(
             if (sort == SORT_AVG) R.string.artist_avg_rank_title else R.string.artist_rank_title
         )
         if (gateRoute != null) {
-            observeRankEntitlement(entitlements) { rerenderFeedState() }
+            observeRankEntitlement(entitlements, gateRoute, analytics) { rerenderFeedState() }
         }
     }
 
@@ -120,7 +123,8 @@ class ArtistRankFeedSource(
 ) : FeedSource<String> {
 
     override suspend fun load(cursor: String?): FeedPage<String> {
-        val resp: ShaftApiV2.ArtistRankResponse = if (cursor == null) {
+        val resumed = RankPreviewPaging.isResume(cursor)
+        val resp: ShaftApiV2.ArtistRankResponse = if (cursor == null || resumed) {
             ShaftApiV2Client.service.discoverArtists(sort = sort)
         } else {
             ShaftApiV2Client.service.discoverArtistsByUrl(cursor)
@@ -129,7 +133,11 @@ class ArtistRankFeedSource(
         val items = withContext(Dispatchers.Default) {
             resp.user_previews.mapNotNull { mapArtistPreview(it) }
         }
-        return FeedPage(items, resp.next_url?.takeIf { it.isNotEmpty() })
+        return FeedPage(
+            items,
+            RankPreviewPaging.nextCursor(
+                resp.next_url, resp.preview, resp.user_previews.size, DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT, resumed),
+        )
     }
 
     companion object {

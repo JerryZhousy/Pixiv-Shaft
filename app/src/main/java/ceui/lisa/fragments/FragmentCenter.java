@@ -3,11 +3,13 @@ package ceui.lisa.fragments;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
+import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.ViewCompat;
@@ -25,6 +27,7 @@ import ceui.lisa.activities.MainActivity;
 import ceui.lisa.activities.Shaft;
 import ceui.lisa.utils.SystemBarMetrics;
 import ceui.lisa.activities.TemplateActivity;
+import ceui.lisa.activities.UActivity;
 import ceui.lisa.activities.VActivity;
 import ceui.lisa.adapters.DiscoverTagAdapter;
 import ceui.lisa.adapters.RAdapter;
@@ -33,25 +36,34 @@ import ceui.lisa.core.Container;
 import ceui.lisa.core.PageData;
 import ceui.lisa.databinding.FragmentNewCenterBinding;
 import ceui.pixiv.api.model.Illust;
+import ceui.lisa.utils.Common;
 import ceui.lisa.utils.DensityUtil;
 import ceui.lisa.utils.Dev;
 import ceui.lisa.utils.Params;
+import ceui.pixiv.ui.artlist.Artlist;
+import ceui.pixiv.ui.artlist.ArtlistNavigation;
+import ceui.pixiv.ui.artlist.DiscoverArtlistSection;
+import ceui.pixiv.ui.common.IllustMuteStore;
+import ceui.pixiv.ui.common.MutedUserStore;
 import ceui.pixiv.witstudio.theme.V3Palette;
 import ceui.pixiv.witstudio.widget.WitLiquidGlassQuality;
 import ceui.lisa.view.HorizontalSpaceDecoration;
 import ceui.pixiv.ui.discovery.DiscoverViewModel;
-import ceui.pixiv.ui.prime.CorpusTopicNavigation;
+import com.bumptech.glide.Glide;
+import ceui.pixiv.ui.prime.CorpusTopicGate;
 import ceui.pixiv.ui.prime.CorpusTopicSupport;
 import ceui.pixiv.ui.prime.PrimeTagDetailFragment;
 import ceui.pixiv.ui.prime.PrimeTagIndexItem;
+import ceui.pixiv.analytics.Analytics;
+import ceui.pixiv.session.SessionManager;
+import ceui.pixiv.ui.recommend.DiscoverRankPolicy;
+import ceui.pixiv.ui.recommend.RankAccessSpec;
+import ceui.pixiv.ui.usage.MembershipTier;
+import ceui.pixiv.ui.usage.PlanEntitlements;
 import ceui.pixiv.ui.navigation.BottomSafeInsets;
 import ceui.pixiv.ui.navigation.DrawerAvatarHelper;
 import ceui.pixiv.ui.navigation.HomeShellHost;
 import ceui.pixiv.ui.navigation.TemplateRoute;
-import ceui.pixiv.ui.recommend.DiscoverRankPolicy;
-import ceui.pixiv.ui.recommend.RankChipBadges;
-import ceui.pixiv.ui.usage.EntitlementSnapshot;
-import ceui.pixiv.ui.usage.PlanEntitlements;
 import dagger.hilt.android.AndroidEntryPoint;
 import javax.inject.Inject;
 import kotlin.Unit;
@@ -71,14 +83,22 @@ import kotlin.Unit;
 @AndroidEntryPoint
 public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
 
-    @Inject PlanEntitlements planEntitlements;
+    @Inject Analytics analytics;
+    @Inject PlanEntitlements entitlements;
 
     private ceui.pixiv.ui.pivision.PivisionRailFeedFragment pivisionFragment = null;
     private DiscoverViewModel discoverVM = null;
+    private int lastArtlistMuteRevision = -1;
+    private int lastArtlistMutedUserRevision = -1;
 
     /** Lite 渠道不展示自建后端的两条货架(本月收藏 / 当前最热),和侧边栏门控一致。 */
     private boolean includeServerShelves() {
         return !BuildConfig.IS_LITE;
+    }
+
+    /** 「我的标签精选」调用 MAX 鉴权的语料专题接口，仅在非 Lite 且具备 MAX 权限时拉取展示。 */
+    private boolean includeTopicUpdatesShelf() {
+        return includeServerShelves() && entitlements != null && entitlements.hasAccess(MembershipTier.MAX);
     }
 
     @Override
@@ -155,11 +175,8 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
             baseBind.siteSection.setVisibility(View.GONE);
             baseBind.recentSection.setVisibility(View.GONE);
             baseBind.shaftRankSection.setVisibility(View.GONE);
-            baseBind.catNovelLengthRank.setVisibility(View.GONE);
-            baseBind.catTrendingArtists.setVisibility(View.GONE);
             baseBind.catDailyRecommendations.setVisibility(View.GONE);
             baseBind.catPixivComic.setVisibility(View.GONE);
-            baseBind.catCorpusLibrary.setVisibility(View.GONE);
         }
 
         // ── 「查看全部」跳原来的整页 ──
@@ -173,23 +190,27 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         baseBind.bigNovel.setOnClickListener(v -> openFragmentKeepStatusBar(TemplateRoute.RECOMMENDED_NOVELS));
 
         // ── Shaft 榜单 ──
+        // 付费档榜单走 bindRankEntry：渠道不提供时（Lite）整项隐藏，口径统一在 DiscoverRankPolicy。
+        baseBind.catDailyRecommendations.setOnClickListener(v -> openFragment(TemplateRoute.DAILY_RECOMMENDATIONS));
         baseBind.catArtistRank.setOnClickListener(v -> openFragment(TemplateRoute.ARTIST_RANK));
-        baseBind.catArtistAvgRank.setOnClickListener(v -> openFragment(TemplateRoute.ARTIST_AVG_RANK));
+        bindRankEntry(baseBind.catArtistAvgRank, TemplateRoute.ARTIST_AVG_RANK);
+        bindRankEntry(baseBind.catConsistentArtists, TemplateRoute.CONSISTENT_ARTISTS);
+        bindRankEntry(baseBind.catConversionWorks, TemplateRoute.CONVERSION_WORKS);
+        bindRankEntry(baseBind.catSingleWorks, TemplateRoute.SINGLE_WORKS);
+        bindRankEntry(baseBind.catGalleryWorks, TemplateRoute.GALLERY_WORKS);
         baseBind.catViewRank.setOnClickListener(v -> openFragment(TemplateRoute.VIEW_RANK));
         baseBind.catBookmarkRank.setOnClickListener(v -> openFragment(TemplateRoute.BOOKMARK_RANK));
         baseBind.catAiRank.setOnClickListener(v -> openFragment(TemplateRoute.AI_RANK));
-        baseBind.catYearRank.setOnClickListener(v -> openFragment(TemplateRoute.YEAR_RANK));
-        baseBind.catTagRank.setOnClickListener(v -> openFragment(TemplateRoute.TAG_RANK));
-        baseBind.catWallpaperRank.setOnClickListener(v -> openFragment(TemplateRoute.WALLPAPER_RANK));
-        baseBind.catSeriesRank.setOnClickListener(v -> openFragment(TemplateRoute.SERIES_RANK));
-        baseBind.catMonthRank.setOnClickListener(v -> openFragment(TemplateRoute.MONTH_RANK));
+        bindRankEntry(baseBind.catYearRank, TemplateRoute.YEAR_RANK);
+        bindRankEntry(baseBind.catTagRank, TemplateRoute.TAG_RANK);
+        bindRankEntry(baseBind.catWallpaperRank, TemplateRoute.WALLPAPER_RANK);
+        bindRankEntry(baseBind.catSeriesRank, TemplateRoute.SERIES_RANK);
+        bindRankEntry(baseBind.catMonthRank, TemplateRoute.MONTH_RANK);
         baseBind.catSfwRank.setOnClickListener(v -> openFragment(TemplateRoute.SFW_RANK));
-        baseBind.catUgoiraRank.setOnClickListener(v -> openFragment(TemplateRoute.UGOIRA_RANK));
+        bindRankEntry(baseBind.catUgoiraRank, TemplateRoute.UGOIRA_RANK);
         // ── 更多分类 ──
-        baseBind.catNovelLengthRank.setOnClickListener(v -> openFragment(TemplateRoute.NOVEL_LENGTH_RANK));
-        baseBind.catTrendingArtists.setOnClickListener(v -> openFragment(TemplateRoute.TRENDING_ARTISTS));
-        baseBind.catDailyRecommendations.setOnClickListener(v -> openFragment(TemplateRoute.DAILY_RECOMMENDATIONS));
-        baseBind.catArtlists.setOnClickListener(v -> openFragment(TemplateRoute.ARTLISTS));
+        bindRankEntry(baseBind.catNovelLengthRank, TemplateRoute.NOVEL_LENGTH_RANK);
+        bindRankEntry(baseBind.catTrendingArtists, TemplateRoute.TRENDING_ARTISTS);
         baseBind.catPixivComic.setOnClickListener(v -> openFragment(TemplateRoute.PIXIV_COMIC));
         baseBind.catWalk.setOnClickListener(v -> openFragment(TemplateRoute.WALKTHROUGH));
         baseBind.catFollowNovel.setOnClickListener(v -> openFragment(TemplateRoute.FOLLOWING_NOVELS));
@@ -197,7 +218,7 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         baseBind.catWebDiscovery.setOnClickListener(v -> openFragment(TemplateRoute.WEB_DISCOVERY));
         baseBind.catNiceFriend.setOnClickListener(v -> openFragment(TemplateRoute.NICE_FRIEND_ILLUSTS));
         // 热门搜索:标签目录由搜索缓存逐日沉淀,谁搜出来的都算数,看的人不占额度。
-        baseBind.catCorpusLibrary.setOnClickListener(v -> openFragment(TemplateRoute.CORPUS_LIBRARY));
+        bindRankEntry(baseBind.catCorpusLibrary, TemplateRoute.CORPUS_LIBRARY);
 
         // Web 首页 / pixiv FANBOX:仅在发现页展示,由首页统一处理跳转与登录分流,Lite 不展示。
         if (BuildConfig.IS_LITE) {
@@ -226,6 +247,10 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         styleBigModule(baseBind.bigNovel, baseBind.bigNovelIconWrap, palette);
         styleCatChip(baseBind.catArtistRank, palette, R.drawable.ic_setcat_person);
         styleCatChip(baseBind.catArtistAvgRank, palette, R.drawable.ic_baseline_star_24);
+        styleCatChip(baseBind.catConsistentArtists, palette, R.drawable.ic_baseline_how_to_reg_24);
+        styleCatChip(baseBind.catConversionWorks, palette, R.drawable.ic_setcat_sparkle);
+        styleCatChip(baseBind.catSingleWorks, palette, R.drawable.ic_baseline_wallpaper_24);
+        styleCatChip(baseBind.catGalleryWorks, palette, R.drawable.ic_baseline_grid_view_24);
         styleCatChip(baseBind.catViewRank, palette, R.drawable.ic_baseline_remove_red_eye_24);
         styleCatChip(baseBind.catBookmarkRank, palette, R.drawable.ic_like_heart_fill);
         styleCatChip(baseBind.catAiRank, palette, R.drawable.baseline_auto_awesome_24);
@@ -238,7 +263,6 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         styleCatChip(baseBind.catSfwRank, palette, R.drawable.ic_check_circle_black_24dp);
         styleCatChip(baseBind.catTrendingArtists, palette, R.drawable.outline_whatshot_24);
         styleCatChip(baseBind.catDailyRecommendations, palette, R.drawable.ic_date_range_black_24dp);
-        styleCatChip(baseBind.catArtlists, palette, R.drawable.ic_collections_black_24dp);
         styleCatChip(baseBind.catUgoiraRank, palette, R.drawable.ic_baseline_play_arrow_24);
         styleCatChip(baseBind.catWalk, palette, R.drawable.ic_collections_black_24dp);
         styleCatChip(baseBind.catPixivComic, palette, R.drawable.ic_baseline_palette_24);
@@ -249,15 +273,6 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         styleCatChip(baseBind.catFanbox, palette, R.drawable.ic_setcat_heart);
         styleCatChip(baseBind.catNiceFriend, palette, R.drawable.ic_baseline_how_to_reg_24);
         styleCatChip(baseBind.catCorpusLibrary, palette, R.drawable.ic_setcat_search);
-
-        // 发现页 Shaft 榜单 PRO / MAX 角标：首帧同步套用缓存档位，随后随权益变化实时刷新。
-        applyRankTierBadges(planEntitlements.currentSnapshot());
-        planEntitlements.observeSnapshot(
-                getViewLifecycleOwner(),
-                snapshot -> {
-                    applyRankTierBadges(snapshot);
-                    return Unit.INSTANCE;
-                });
 
         discoverVM = new ViewModelProvider(this).get(DiscoverViewModel.class);
         discoverVM.observeShelves(
@@ -282,6 +297,89 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
                     bindIllustRail(baseBind.recentSection, baseBind.recentRail, list);
                     return Unit.INSTANCE;
                 });
+        if (entitlements != null) {
+            entitlements.observeSnapshot(getViewLifecycleOwner(), snapshot -> {
+                if (discoverVM != null) {
+                    discoverVM.refreshTopicUpdatesIfNeeded(
+                            includeServerShelves() && snapshot.hasRankAccess(MembershipTier.MAX));
+                }
+                return Unit.INSTANCE;
+            });
+        }
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        if (discoverVM == null) return;
+
+        baseBind.artlistSection.attachGlide(Glide.with(this));
+        baseBind.artlistSection.setCallbacks(new DiscoverArtlistSection.Callbacks() {
+            @Override
+            public void onOpenArtlist(@NonNull Artlist item) {
+                ArtlistNavigation.open(mContext, item.getId());
+            }
+
+            @Override
+            public void onToggleSave(@NonNull Artlist item) {
+                if (discoverVM != null) {
+                    discoverVM.toggleArtlistSave(item);
+                }
+            }
+
+            @Override
+            public void onEditArtlist(@NonNull Artlist item) {
+                ArtlistNavigation.edit(mContext, item.getId());
+            }
+
+            @Override
+            public void onOpenOwner(long uid) {
+                if (uid > 0L) {
+                    startActivity(new Intent(mContext, UActivity.class).putExtra(Params.USER_ID, uid));
+                }
+            }
+
+            @Override
+            public void onExploreAll(@NonNull String scope) {
+                ArtlistNavigation.openScope(mContext, scope);
+            }
+
+            @Override
+            public void onCreateArtlist() {
+                ArtlistNavigation.edit(mContext);
+            }
+
+            @Override
+            public void onRetry() {
+                if (discoverVM != null) {
+                    discoverVM.retryArtlistShowcase();
+                }
+            }
+        });
+        discoverVM.observeArtlistShowcase(
+                getViewLifecycleOwner(),
+                state -> {
+                    baseBind.artlistSection.render(state);
+                    return Unit.INSTANCE;
+                },
+                notice -> {
+                    Common.showToast(notice);
+                    return Unit.INSTANCE;
+                });
+        lastArtlistMuteRevision = IllustMuteStore.INSTANCE.getRevision();
+        IllustMuteStore.INSTANCE.getRevisionLive().observe(getViewLifecycleOwner(), rev -> {
+            if (rev != null && rev != lastArtlistMuteRevision) {
+                lastArtlistMuteRevision = rev;
+                baseBind.artlistSection.refreshVisibleMasks();
+            }
+        });
+        lastArtlistMutedUserRevision = MutedUserStore.INSTANCE.getRevision();
+        MutedUserStore.INSTANCE.getRevisionLive().observe(getViewLifecycleOwner(), rev -> {
+            if (rev != null && rev != lastArtlistMutedUserRevision) {
+                lastArtlistMutedUserRevision = rev;
+                baseBind.artlistSection.refreshVisibleMasks();
+            }
+        });
     }
 
     private void setupRail(RecyclerView rv, int skeletonCount, int itemWidthDp) {
@@ -338,8 +436,10 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         baseBind.topicUpdatesSubtitle.setText(summary);
         baseBind.topicUpdatesSubtitle.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
         baseBind.topicUpdatesMore.setOnClickListener(v ->
-                CorpusTopicNavigation.INSTANCE.openUpdates(
-                        mContext,
+                CorpusTopicGate.openUpdates(
+                        this,
+                        entitlements,
+                        analytics,
                         shelf.getSource().getTags(),
                         title,
                         summary));
@@ -420,36 +520,29 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         iconWrap.setBackground(palette.seriesIconBg(DensityUtil.dp2px(12.0f)));
     }
 
-    private void applyRankTierBadges(EntitlementSnapshot snapshot) {
-        if (baseBind == null || BuildConfig.IS_LITE) {
-            return;
-        }
-        applyRankBadge(baseBind.catMonthRank, R.string.month_rank, TemplateRoute.MONTH_RANK, snapshot);
-        applyRankBadge(baseBind.catSeriesRank, R.string.series_rank, TemplateRoute.SERIES_RANK, snapshot);
-        applyRankBadge(baseBind.catWallpaperRank, R.string.wallpaper_rank, TemplateRoute.WALLPAPER_RANK, snapshot);
-        applyRankBadge(baseBind.catUgoiraRank, R.string.ugoira_rank, TemplateRoute.UGOIRA_RANK, snapshot);
-        applyRankBadge(baseBind.catNovelLengthRank, R.string.novel_length_rank, TemplateRoute.NOVEL_LENGTH_RANK, snapshot);
-        applyRankBadge(baseBind.catTrendingArtists, R.string.trending_artists, TemplateRoute.TRENDING_ARTISTS, snapshot);
-        applyRankBadge(baseBind.catTagRank, R.string.tag_rank, TemplateRoute.TAG_RANK, snapshot);
-        applyRankBadge(baseBind.catCorpusLibrary, R.string.corpus_library, TemplateRoute.CORPUS_LIBRARY, snapshot);
-        applyRankBadge(baseBind.catDailyRecommendations, R.string.daily_recommendations, TemplateRoute.DAILY_RECOMMENDATIONS, snapshot);
-        applyRankBadge(baseBind.catArtistAvgRank, R.string.artist_avg_rank, TemplateRoute.ARTIST_AVG_RANK, snapshot);
-        applyRankBadge(baseBind.catYearRank, R.string.year_rank, TemplateRoute.YEAR_RANK, snapshot);
-    }
-
-    private void applyRankBadge(
-            TextView chip, int labelRes, TemplateRoute route, EntitlementSnapshot snapshot) {
-        RankChipBadges.apply(
-                chip,
-                getString(labelRes),
-                DiscoverRankPolicy.requiredTierOf(route),
-                snapshot);
-    }
-
     private void openFragment(TemplateRoute route) {
         Intent intent = new Intent(mContext, TemplateActivity.class);
         intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, route.key);
         startActivity(intent);
+    }
+
+    /** 付费档榜单入口：当前渠道不提供（{@link DiscoverRankPolicy#isAvailable}）时整项隐藏，否则照常跳转并记入漏斗入口。 */
+    private void bindRankEntry(View chip, TemplateRoute route) {
+        if (!DiscoverRankPolicy.isAvailable(route)) {
+            chip.setVisibility(View.GONE);
+            return;
+        }
+        chip.setOnClickListener(v -> {
+            RankAccessSpec spec = DiscoverRankPolicy.specOf(route);
+            if (spec != null && analytics != null && entitlements != null) {
+                analytics.rankGateEntry(
+                        route,
+                        spec.getRequiredTier(),
+                        Analytics.userTierOf(entitlements.currentTier(), SessionManager.INSTANCE.isLoggedIn()),
+                        entitlements.hasAccess(spec.getRequiredTier()));
+            }
+            openFragment(route);
+        });
     }
 
     /** 小说类页面进 TemplateActivity 时保留状态栏(和旧入口/侧边栏一致)。 */
@@ -472,8 +565,17 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         syncGlassQuality();
         DrawerAvatarHelper.applyToImageView(baseBind.drawerButton);
         if (discoverVM != null) {
-            discoverVM.refreshTopicUpdatesIfNeeded(includeServerShelves());
+            discoverVM.refreshTopicUpdatesIfNeeded(includeTopicUpdatesShelf());
+            discoverVM.refreshArtlistShowcaseIfNeeded();
         }
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (baseBind != null) {
+            baseBind.artlistSection.clearOnDestroyView();
+        }
+        super.onDestroyView();
     }
 
     private void syncGlassQuality() {
@@ -509,14 +611,14 @@ public class FragmentCenter extends BaseLazyFragment<FragmentNewCenterBinding> {
         transaction.commitNowAllowingStateLoss();
 
         if (discoverVM != null) {
-            discoverVM.start(includeServerShelves());
+            discoverVM.start(includeServerShelves(), includeTopicUpdatesShelf());
         }
     }
 
 
     public void forceRefresh() {
         if (discoverVM != null) {
-            discoverVM.reload(includeServerShelves());
+            discoverVM.reload(includeServerShelves(), includeTopicUpdatesShelf());
         }
         if (pivisionFragment != null) {
             pivisionFragment.forceRefresh();

@@ -47,7 +47,9 @@ import ceui.pixiv.plaza.PlazaTopics
 import ceui.pixiv.plaza.linkedPages
 import ceui.pixiv.plaza.linkedWork
 import ceui.pixiv.ui.common.IllustMuteStore
+import ceui.pixiv.ui.common.ToolbarThemeColors
 import ceui.pixiv.session.SessionManager
+import ceui.pixiv.witstudio.widget.WitLiquidGlassMenu
 import ceui.pixiv.sticker.StickerImageView
 import ceui.pixiv.sticker.StickerPicker
 import ceui.pixiv.ui.navigation.TemplateRoute
@@ -192,8 +194,9 @@ internal class PostAdapter(
     private val onBind: (PlazaPost) -> Unit = {},
     private val onTopicClick: ((String) -> Unit)? = null,
     private val onFollowClick: ((PlazaPost, Boolean) -> Unit)? = null,
+    private val onExpandThread: ((PlazaPost) -> Unit)? = null,
 ) :
-    ListAdapter<PlazaPost, PostAdapter.Holder>(
+    ListAdapter<PlazaPost, RecyclerView.ViewHolder>(
         object : DiffUtil.ItemCallback<PlazaPost>() {
             override fun areItemsTheSame(a: PlazaPost, b: PlazaPost) = a.id == b.id
 
@@ -229,7 +232,32 @@ internal class PostAdapter(
                 val changed = field + value
                 field = value
                 currentList.forEachIndexed { i, p ->
-                    if (p.id in changed) notifyItemChanged(i, Unit)
+                    if (p.id in changed ||
+                        p.safeRepliesPreview.any { it.id in changed } ||
+                        threadExpansions[p.id]?.replies?.any { it.id in changed } == true
+                    ) {
+                        notifyItemChanged(i, Unit)
+                    }
+                }
+            }
+        }
+
+    var totalCommentCount: Int? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                val index = currentList.indexOfFirst { it.id == detailId }
+                if (index >= 0) notifyItemChanged(index, Unit)
+            }
+        }
+
+    var threadExpansions: Map<Long, CommentThreadExpansion> = emptyMap()
+        set(value) {
+            if (field != value) {
+                val changedIds = field.keys + value.keys
+                field = value
+                currentList.forEachIndexed { i, p ->
+                    if (p.id in changedIds) notifyItemChanged(i, Unit)
                 }
             }
         }
@@ -244,12 +272,45 @@ internal class PostAdapter(
             }
         }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-        Holder(PostView(parent.context))
+    override fun getItemViewType(position: Int): Int {
+        val post = getItem(position)
+        return if (detailId > 0 && post.id != detailId) VIEW_TYPE_COMMENT else VIEW_TYPE_POST
+    }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) {
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
+        if (viewType == VIEW_TYPE_COMMENT) CommentHolder(CommentThreadView(parent.context))
+        else Holder(PostView(parent.context))
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val post = getItem(position)
         onBind(post)
+        if (holder is CommentHolder) {
+            val ownerUid = currentList.firstOrNull { it.id == detailId }?.uid ?: 0L
+            val callbacks = object : CommentThreadCallbacks {
+                override fun onLike(comment: PlazaPost) = this@PostAdapter.onLike(comment)
+                override fun onReact(comment: PlazaPost, emoji: String) = this@PostAdapter.onReact(comment, emoji)
+                override fun onReply(comment: PlazaPost) {
+                    val replyHandler = this@PostAdapter.onReply
+                    if (replyHandler != null) replyHandler.invoke(comment)
+                    else holder.view.context.openPost(comment.id)
+                }
+                override fun onDelete(comment: PlazaPost) = this@PostAdapter.onDelete(comment)
+                override fun onImage(comment: PlazaPost, index: Int, view: View) = this@PostAdapter.onImage(comment, index, view)
+                override fun onExpandThread(rootComment: PlazaPost) {
+                    this@PostAdapter.onExpandThread?.invoke(rootComment) ?: holder.view.context.openPost(rootComment.id)
+                }
+                override fun onAuthorClick(uid: Long) = holder.view.context.openObject("user", uid)
+            }
+            holder.view.bind(
+                root = post,
+                targetOwnerUid = ownerUid,
+                expansion = threadExpansions[post.id],
+                busyIds = busy,
+                callbacks = callbacks,
+            )
+            return
+        }
+        holder as Holder
         val isDetail = detailId == post.id
         val isFollowing = followStates[post.uid] ?: post.authorFollowing
         holder.view.bind(
@@ -267,14 +328,24 @@ internal class PostAdapter(
             followingAuthor = isFollowing,
             followBusy = post.uid in busyFollowUids,
             onFollowClick = if (isDetail) onFollowClick else null,
+            displayCommentCount = if (isDetail) totalCommentCount else null,
         )
     }
 
-    override fun onViewRecycled(holder: Holder) {
-        holder.view.clear()
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        when (holder) {
+            is Holder -> holder.view.clear()
+            is CommentHolder -> holder.view.clear()
+        }
     }
 
     class Holder(val view: PostView) : RecyclerView.ViewHolder(view)
+    class CommentHolder(val view: CommentThreadView) : RecyclerView.ViewHolder(view)
+
+    private companion object {
+        const val VIEW_TYPE_POST = 0
+        const val VIEW_TYPE_COMMENT = 1
+    }
 }
 
 /**
@@ -348,7 +419,7 @@ internal class PostView(
     private val commentPreviewFill = ColorUtils.compositeColors(palette.alpha08, palette.cardFill)
     private val commentPreviewText = readablePreviewColor(context.color(R.color.v3_text_2))
     private val commentPreviewAccent = readablePreviewColor(palette.textAccent)
-    private val commentsTitle = context.sectionLabel("")
+    private val commentsTitle = CommentSectionHeaderView(context)
     // Under "Comments (0)" on the detail page: the feeds-style empty state, tall enough to read
     // as a real area rather than a stray line (feeds centres it in a full pane).
     private val commentsEmpty =
@@ -370,6 +441,7 @@ internal class PostView(
 
     init {
         orientation = VERTICAL
+        clipToPadding = false
         layoutParams = RecyclerView.LayoutParams(-1, -2)
         avatar.background = palette.pillSecondary(context.dpF(25f), context.hairlinePx())
         heading.addView(
@@ -435,7 +507,6 @@ internal class PostView(
         }
         reference.pressScale()
         comments.setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
-        commentsTitle.setPadding(0, context.dp(12), 0, 0)
     }
 
     fun bind(
@@ -453,6 +524,7 @@ internal class PostView(
         followingAuthor: Boolean = post.authorFollowing,
         followBusy: Boolean = false,
         onFollowClick: ((PlazaPost, Boolean) -> Unit)? = null,
+        displayCommentCount: Int? = null,
     ) {
         if (detailMode != detail) {
             renderedTiles = null
@@ -504,7 +576,11 @@ internal class PostView(
         spacing(reference, if (detail) 14 else 12)
         spacing(reactions, if (detail) 12 else 8)
         spacing(comments, 12)
-        spacing(commentsTitle, 20)
+        commentsTitle.layoutParams = (commentsTitle.layoutParams as LayoutParams).apply {
+            topMargin = context.dp(16)
+            marginStart = if (detail) -context.dp(16) else 0
+            marginEnd = if (detail) -context.dp(16) else 0
+        }
         setOnClickListener { if (!detail) context.openPost(post.id) }
         val viewerUid = SessionManager.loggedInUid
         val showFollow = !comment && onFollowClick != null && post.uid > 0L && viewerUid > 0L && post.uid != viewerUid
@@ -569,7 +645,7 @@ internal class PostView(
         bindReactions(post, busy, onLike, onReact, onReply)
         bindComments(post, detail, comment, onReply)
         commentsTitle.isVisible = detail
-        commentsTitle.text = context.getString(R.string.plaza_comments_title, post.replyCount)
+        commentsTitle.bind(displayCommentCount ?: post.replyCount)
         if (detail && emptyComments)
             commentsEmpty.show(R.mipmap.empty_img, context.getString(R.string.plaza_comments_empty))
         else commentsEmpty.hide()
@@ -613,7 +689,7 @@ internal class PostView(
                 foreground = null
                 isClickable = false
                 isFocusable = false
-                setPadding(context.dp(16), context.dp(8), context.dp(16), context.dp(8))
+                setPadding(context.dp(16), context.dp(8), context.dp(16), 0)
                 lp?.setMargins(0, 0, 0, 0)
             }
             comment -> {
@@ -1086,6 +1162,62 @@ internal class PostView(
     }
 }
 
+private fun Context.sharePlazaPost(post: PlazaPost) {
+    startActivity(
+        Intent.createChooser(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    listOf(post.title, post.text)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n"),
+                )
+            },
+            getString(R.string.plaza_share_post),
+        ),
+    )
+}
+
+internal fun Context.showPostLiquidMenu(
+    anchor: View,
+    post: PlazaPost,
+    onDelete: (PlazaPost) -> Unit,
+) {
+    val mine = post.uid == SessionManager.loggedInUid
+    val barBg = ToolbarThemeColors.background(this)
+    WitLiquidGlassMenu.show(anchor) {
+        borderless = true
+        startPlatterColor = barBg
+        anchorIconRes = ceui.pixiv.witstudio.R.drawable.wit_ic_more_vert
+        item(getString(R.string.plaza_share_text), R.drawable.ic_share_black_24dp) {
+            sharePlazaPost(post)
+        }
+        if (mine) {
+            item(
+                getString(R.string.plaza_delete_post),
+                R.drawable.ic_delete_black_24dp,
+                destructive = true,
+            ) {
+                onDelete(post)
+            }
+        } else {
+            item(getString(R.string.plaza_view_author)) {
+                openObject("user", post.uid)
+            }
+            item(getString(R.string.plaza_report_post), R.drawable.ic_baseline_flag_24) {
+                showPlazaModeration(post.id, post.uid, "post")
+            }
+            item(getString(R.string.plaza_report_user), R.drawable.ic_baseline_flag_24) {
+                showPlazaModeration(post.id, post.uid, "user")
+            }
+            item(getString(R.string.plaza_block_user), R.drawable.ic_visibility_off_black_24dp) {
+                showPlazaModeration(post.id, post.uid, "block")
+            }
+        }
+    }
+}
+
 internal fun Context.showPostMenu(post: PlazaPost, onDelete: (PlazaPost) -> Unit) {
     val mine = post.uid == SessionManager.loggedInUid
     val options =
@@ -1111,21 +1243,9 @@ internal fun Context.showPostMenu(post: PlazaPost, onDelete: (PlazaPost) -> Unit
                 showPlazaModeration(post.id, post.uid, listOf("post", "user", "block")[index - 2])
             } else if (index == 1) {
                 if (mine) onDelete(post) else openObject("user", post.uid)
-            } else
-                startActivity(
-                    Intent.createChooser(
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                listOf(post.title, post.text)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("\n"),
-                            )
-                        },
-                        getString(R.string.plaza_share_post),
-                    )
-                )
+            } else {
+                sharePlazaPost(post)
+            }
         }
         .show()
 }

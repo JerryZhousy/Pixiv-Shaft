@@ -261,9 +261,11 @@ class NovelReaderV3ViewModel @AssistedInject constructor(
                 val parsed = if (cached != null) {
                     cached.webNovel to cached.tokens
                 } else {
-                    val html = Client.appApi.getNovelText(novelId).string()
+                    val web = withContext(Dispatchers.IO) {
+                        WebNovelParser.parsePixivObject(Client.appApi.getNovelText(novelId))?.novel
+                            ?: error(ctx().getString(R.string.msg_parse_fail))
+                    }
                     withContext(Dispatchers.Default) {
-                        val web = WebNovelParser.parsePixivObject(html)?.novel ?: error(ctx().getString(R.string.msg_parse_fail))
                         val toks = ContentParser.tokenize(web)
                         NovelTextCache.put(novelId, NovelTextCache.Entry(web, toks))
                         web to toks
@@ -526,6 +528,10 @@ class NovelReaderV3ViewModel @AssistedInject constructor(
                     ),
                 )
             }
+            ceui.pixiv.sync.notifyCloudSyncChanged(
+                Shaft.getContext(),
+                ceui.pixiv.sync.SyncCollections.READING_MARKS,
+            )
         }
     }
 
@@ -563,11 +569,21 @@ class NovelReaderV3ViewModel @AssistedInject constructor(
                     )
                 }
             }
+            ceui.pixiv.sync.notifyCloudSyncChanged(
+                Shaft.getContext(),
+                ceui.pixiv.sync.SyncCollections.READING_MARKS,
+            )
         }
     }
 
     fun deleteAnnotation(id: Long) {
-        viewModelScope.launch { annotationDao.deleteById(id) }
+        viewModelScope.launch {
+            annotationDao.deleteById(id)
+            ceui.pixiv.sync.notifyCloudSyncChanged(
+                Shaft.getContext(),
+                ceui.pixiv.sync.SyncCollections.READING_MARKS,
+            )
+        }
     }
 
     // ---- Position bookmark CRUD ------------------------------------------
@@ -582,11 +598,21 @@ class NovelReaderV3ViewModel @AssistedInject constructor(
                     preview = preview.take(300),
                 ),
             )
+            ceui.pixiv.sync.notifyCloudSyncChanged(
+                Shaft.getContext(),
+                ceui.pixiv.sync.SyncCollections.READING_MARKS,
+            )
         }
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch { bookmarkDao.deleteById(id) }
+        viewModelScope.launch {
+            bookmarkDao.deleteById(id)
+            ceui.pixiv.sync.notifyCloudSyncChanged(
+                Shaft.getContext(),
+                ceui.pixiv.sync.SyncCollections.READING_MARKS,
+            )
+        }
     }
 
     // ---- Search ---------------------------------------------------------------

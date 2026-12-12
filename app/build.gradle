@@ -85,8 +85,8 @@ android {
         applicationId "ceui.pixiv"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 44000
-        versionName "4.9.13"
+        versionCode 44100
+        versionName "4.9.14"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 仅保留 App 实际支持的语言资源（对齐 locales_config.xml），剔除第三方库自带的 80+ 种未用语言
         resourceConfigurations += ['zh', 'zh-rCN', 'zh-rTW', 'zh-rHK', 'en', 'ja', 'ko', 'ru', 'tr', 'id', 'in']
@@ -175,6 +175,12 @@ android {
         release {
             minifyEnabled true
             shrinkResources = true
+            if (providers.gradleProperty('shaft.ci.releaseCache').getOrElse('false') == 'true') {
+                // CI 的 Release 测试与预热共用稳定的 mapping ID，正式包继续上传 mapping。
+                firebaseCrashlytics {
+                    mappingFileUploadEnabled false
+                }
+            }
             buildConfigField "boolean", "IS_DEBUG_MODE", "false"
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             testProguardFiles 'proguard-test-rules.pro'
@@ -277,6 +283,14 @@ tasks.withType(Test).configureEach {
     // Gradle 默认给测试进程 512m 堆。Robolectric SDK 35 沙箱一建起来常驻就 ~400m，
     // 两百多个测试类跑下来静态缓存再涨 ~100m，到 512m 就 OOM（CI 自 6262091aa 起一直红）。
     maxHeapSize = '2g'
+    // 默认单进程保持本机与 GitHub 4 核沙箱轻量；高配自托管 CI 可传 -Pshaft.test.maxParallelForks=4 提速。
+    def configuredMaxParallelForks = providers.gradleProperty('shaft.test.maxParallelForks')
+            .map { it.toInteger() }
+            .orElse(1)
+            .get()
+    if (configuredMaxParallelForks > 1) {
+        maxParallelForks = configuredMaxParallelForks
+    }
 }
 
 dependencies {
@@ -361,6 +375,7 @@ dependencies {
     implementation project(path: ':panel')
     implementation project(path: ':progressmanager')
     implementation project(path: ':actionqueue')
+    implementation project(path: ':sync')
     implementation project(path: ':witstudio')
     // First-party token storage + OkHttp Bearer/401 machinery. This module has
     // no dependency on :app or Pixiv business models.

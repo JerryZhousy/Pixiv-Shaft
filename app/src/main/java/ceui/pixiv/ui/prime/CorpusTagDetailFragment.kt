@@ -11,6 +11,7 @@ import ceui.lisa.activities.Shaft
 import ceui.lisa.databinding.FragmentToolbarFeedBinding
 import ceui.lisa.utils.DensityUtil
 import ceui.lisa.view.SpacesItemWithOptionalHeadDecoration
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.Client
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.feeds.FeedItem
@@ -28,12 +29,15 @@ import ceui.pixiv.ui.common.setUpToolbar
 import ceui.pixiv.ui.common.tintMenuIconsWhite
 import ceui.pixiv.ui.common.viewBinding
 import ceui.pixiv.ui.navigation.TemplateRoute
+import ceui.pixiv.ui.recommend.DiscoverRankPolicy
+import ceui.pixiv.ui.recommend.RankPreviewPaging
 import ceui.pixiv.ui.recommend.RankUpgradeSheet
 import ceui.pixiv.ui.recommend.applyRankPreviewGate
 import ceui.pixiv.ui.recommend.isRankPreviewGated
 import ceui.pixiv.ui.recommend.observeRankEntitlement
 import ceui.pixiv.ui.recommend.rankUpgradeFooterRenderer
 import ceui.pixiv.ui.recommend.showRankUpgradeSheet
+import ceui.pixiv.ui.recommend.trackRankGateActionBlock
 import ceui.pixiv.ui.usage.PlanEntitlements
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -60,15 +64,21 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
 
     override val feedViewModel by feedViewModels<String> {
         val tag = requireArguments().getString(CorpusTagsFragment.ARG_TAG).orEmpty()
+        val planEntitlements = entitlements
         FeedSource { cursor ->
             val r18 = corpusMaxRestrict()
+            val resumed = RankPreviewPaging.isResume(cursor)
+            val requestCursor = cursor.takeUnless { resumed }
+            val hasMax = !isRankPreviewGated(TemplateRoute.CORPUS_TAG_DETAIL, planEntitlements)
             val (page, stripAuthors) = coroutineScope {
-                val authorsDeferred = if (cursor == null) {
-                    async { CorpusTopicSupport.fetchTopicAuthorsForStrip(tag, r18) }
+                val authorsDeferred = if (cursor == null && hasMax) {
+                    async { CorpusTopicSupport.fetchTopicAuthorsForStrip(tag, r18, hasMaxAccess = true) }
                 } else {
                     null
                 }
@@ -76,7 +86,7 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
                 // 丢掉）。真正说了算的还是下面 IllustFeedItem.of 里那套全局过滤，两边都过一遍。
                 val worksPage = Client.pixshaft.corpusWorks(
                     limit = PAGE_SIZE,
-                    cursor = cursor,
+                    cursor = requestCursor,
                     r18 = r18,
                     tag = tag,
                 )
@@ -96,7 +106,16 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
             } else {
                 works
             }
-            FeedPage(feedItems, page.next_cursor)
+            FeedPage(
+                feedItems,
+                RankPreviewPaging.nextCursor(
+                    serverNext = page.next_cursor,
+                    preview = page.preview,
+                    itemCount = page.illusts.size,
+                    previewLimit = DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT,
+                    resumed = resumed,
+                ),
+            )
         }
     }
 
@@ -116,6 +135,7 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
         return applyRankPreviewGate(
             route = TemplateRoute.CORPUS_TAG_DETAIL,
             entitlements = entitlements,
+            analytics = analytics,
             visibleItems = sanitized,
             state = state,
             isAuxiliaryItem = { it is TopicAuthorsStripItem },
@@ -147,7 +167,9 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
             openTopicAuthorsOrGate(topicTag)
         } +
         feedViewModel.corpusPagingContinuationRenderer() +
-        rankUpgradeFooterRenderer { showRankUpgradeSheet(it.route, previewCount = it.previewCount) }
+        rankUpgradeFooterRenderer(analytics, entitlements) {
+            showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+        }
 
     override fun onListCommitted(state: FeedUiState) {
         super.onListCommitted(state)
@@ -161,7 +183,7 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
         setUpToolbar(binding, feedBinding.feedListView)
         val tag = requireArguments().getString(CorpusTagsFragment.ARG_TAG).orEmpty()
         binding.toolbarTitle.text = tag
-        observeRankEntitlement(entitlements) {
+        observeRankEntitlement(entitlements, TemplateRoute.CORPUS_TAG_DETAIL, analytics) {
             rerenderFeedState()
             if (!isRankPreviewGated(TemplateRoute.CORPUS_TAG_DETAIL, entitlements)) {
                 feedViewModel.offerCorpusPagingContinuation()
@@ -186,10 +208,15 @@ class CorpusTagDetailFragment : IllustFeedFragment(R.layout.fragment_toolbar_fee
 
     private fun openTopicAuthorsOrGate(topicTag: String) {
         if (isRankPreviewGated(TemplateRoute.CORPUS_TAG_DETAIL, entitlements)) {
-            showRankUpgradeSheet(
-                TemplateRoute.CORPUS_TAG_DETAIL,
-                RankUpgradeSheet.Trigger.TOPIC_ACTION,
-            )
+            if (showRankUpgradeSheet(TemplateRoute.CORPUS_TAG_DETAIL, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                trackRankGateActionBlock(
+                    analytics = analytics,
+                    entitlements = entitlements,
+                    route = TemplateRoute.CORPUS_TAG_DETAIL,
+                    trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                    method = Analytics.RankGateBlockMethod.TOPIC_AUTHORS,
+                )
+            }
         } else {
             CorpusTopicNavigation.openAuthors(requireContext(), topicTag)
         }

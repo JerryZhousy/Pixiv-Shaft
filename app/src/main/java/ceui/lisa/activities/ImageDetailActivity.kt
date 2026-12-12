@@ -78,6 +78,7 @@ import ceui.pixiv.ui.works.ToggleToolnarViewModel
 import ceui.pixiv.utils.animateFadeInQuickly
 import ceui.pixiv.utils.animateFadeOutQuickly
 import ceui.pixiv.utils.playToggleHaptic
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import ceui.pixiv.utils.ppppx
 import ceui.pixiv.utils.setOnClick
 import ceui.pixiv.wallpaper.WallpaperSetter
@@ -1044,6 +1045,16 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
         imageFragmentAt(baseBind!!.viewPager.currentItem)
 
     /**
+     * 校验 [fragment] 是否正是当前前台正在看的那一页。
+     * 本页的 `FragmentPagerAdapter` 会让左右隔壁页也停在 `RESUMED`，不能仅靠 Fragment 的 `isResumed` 判当前页。
+     */
+    internal fun isCurrentImageFragment(fragment: FragmentImageDetail): Boolean {
+        val vp = baseBind?.viewPager ?: return false
+        return lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            imageFragmentAt(vp.currentItem) === fragment
+    }
+
+    /**
      * 「二级详情」装配底部下载 + 收藏胶囊(布局/着色/顺序偏好/底距逻辑与一级 V3 详情页 共用 [V3FabBarController];点击语义归本页:下载 =
      * 保存**当前页**,收藏 = 收藏整个作品)。
      */
@@ -1079,6 +1090,7 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
             val illust = likeTargetIllust() ?: return@setOnClick
             val page = baseBind!!.viewPager.currentItem
             if (illust.isGif()) {
+                WitHaptics.selection(it)
                 // ugoira/gif 要 zip→帧→gif 渲染,简单文件拷贝救不了,保留原下载链路(它做 unzipAndPlay)。
                 IllustDownload.downloadIllustCertainPage(illust, page, mContext as BaseActivity<*>)
                 autoLikeAfterDownloadIfNeeded(illust, fabBar)
@@ -1088,6 +1100,7 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
             // 保存中点一下 = 取消(开始写盘后不认,照常存完);其它(含上次失败的重试态)= 开始保存
             val key = ImagePageSaver.PageKey(illust.id, page)
             if (imagePageSaver.states.value[key] is ImagePageSaver.PageState.Saving) {
+                WitHaptics.tick(it)
                 imagePageSaver.cancel(key)
                 return@setOnClick
             }
@@ -1098,6 +1111,7 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
                         ?: IllustDownload.getUrl(illust, page, Params.IMAGE_RESOLUTION_LARGE))
                         ?.let { ImagePageSaver.Target.Original(it) }
                     ?: return@setOnClick
+            WitHaptics.selection(it)
             imagePageSaver.save(illust, page, target)
         }
 

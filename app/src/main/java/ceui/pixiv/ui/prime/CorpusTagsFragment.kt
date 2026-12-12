@@ -14,6 +14,7 @@ import ceui.lisa.databinding.FragmentToolbarFeedBinding
 import ceui.lisa.utils.Common
 import ceui.lisa.view.LinearItemDecoration
 import ceui.loxia.ImageUrls
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.Client
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.feeds.FeedFragment
@@ -29,12 +30,15 @@ import ceui.pixiv.shaftapi.CorpusTag
 import ceui.pixiv.ui.common.setUpToolbar
 import ceui.pixiv.ui.common.viewBinding
 import ceui.pixiv.ui.navigation.TemplateRoute
+import ceui.pixiv.ui.recommend.DiscoverRankPolicy
+import ceui.pixiv.ui.recommend.RankPreviewPaging
 import ceui.pixiv.ui.recommend.RankUpgradeSheet
 import ceui.pixiv.ui.recommend.applyRankPreviewGate
 import ceui.pixiv.ui.recommend.isRankPreviewGated
 import ceui.pixiv.ui.recommend.observeRankEntitlement
 import ceui.pixiv.ui.recommend.rankUpgradeFooterRenderer
 import ceui.pixiv.ui.recommend.showRankUpgradeSheet
+import ceui.pixiv.ui.recommend.trackRankGateActionBlock
 import ceui.pixiv.ui.usage.PlanEntitlements
 import ceui.pixiv.ui.user.binding_loadSquareMedia
 import ceui.pixiv.utils.ppppx
@@ -53,18 +57,35 @@ import javax.inject.Inject
  *
  * 目录只有一页（服务端按作品数取前 [CATALOG_LIMIT] 个），所以游标恒为 null：这不是一条
  * 无尽流，是一份货架清单。点进某个标签之后的作品才翻页（见 [CorpusTagDetailFragment]）。
+ * 唯一的例外是服务端只回了预览（[RankPreviewPaging]）。
  */
 @AndroidEntryPoint
 class CorpusTagsFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
 
     override val feedViewModel by feedViewModels<String> {
-        FeedSource { _ ->
-            val list = Client.pixshaft.corpusTags(limit = CATALOG_LIMIT, minWorks = SHELF_MIN_WORKS)
-            FeedPage(list.tags.map { CorpusTagItemHolder(it) }, null)
+        FeedSource { cursor ->
+            val list = Client.pixshaft.corpusTags(
+                limit = CATALOG_LIMIT,
+                minWorks = SHELF_MIN_WORKS,
+                r18 = corpusMaxRestrict(),
+            )
+            // 服务端只回预览时交出占位游标：免费用户据此看到升级卡，解锁后带票重拉整份目录。
+            FeedPage(
+                list.tags.map { CorpusTagItemHolder(it) },
+                RankPreviewPaging.nextCursor(
+                    serverNext = null,
+                    preview = list.preview,
+                    itemCount = list.tags.size,
+                    previewLimit = DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT,
+                    resumed = RankPreviewPaging.isResume(cursor),
+                ),
+            )
         }
     }
 
@@ -72,14 +93,14 @@ class CorpusTagsFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
         super.onViewCreated(view, savedInstanceState)
         setUpToolbar(binding, feedBinding.feedListView)
         binding.toolbarTitle.text = getString(R.string.corpus_library)
-        observeRankEntitlement(entitlements) { rerenderFeedState() }
+        observeRankEntitlement(entitlements, TemplateRoute.CORPUS_LIBRARY, analytics) { rerenderFeedState() }
     }
 
     override fun canLoadMore(state: FeedUiState): Boolean =
         super.canLoadMore(state) && !isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(TemplateRoute.CORPUS_LIBRARY, entitlements, visibleItems, state)
+        applyRankPreviewGate(TemplateRoute.CORPUS_LIBRARY, entitlements, analytics, visibleItems, state)
 
     override fun onListReady(listView: RecyclerView) {
         // 和 PrimeTagsFragment 同一套间距，两份目录看起来是同一种东西。
@@ -89,7 +110,9 @@ class CorpusTagsFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> {
         return listOf(
             corpusTagRenderer(),
-            rankUpgradeFooterRenderer { showRankUpgradeSheet(it.route, previewCount = it.previewCount) },
+            rankUpgradeFooterRenderer(analytics, entitlements) {
+                showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+            },
         )
     }
 
@@ -133,10 +156,15 @@ class CorpusTagsFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
             labels += ctx.getString(R.string.corpus_topic_authors)
             actions += {
                 if (isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)) {
-                    showRankUpgradeSheet(
-                        TemplateRoute.CORPUS_LIBRARY,
-                        RankUpgradeSheet.Trigger.TOPIC_ACTION,
-                    )
+                    if (showRankUpgradeSheet(TemplateRoute.CORPUS_LIBRARY, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                        trackRankGateActionBlock(
+                            analytics = analytics,
+                            entitlements = entitlements,
+                            route = TemplateRoute.CORPUS_LIBRARY,
+                            trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                            method = Analytics.RankGateBlockMethod.TOPIC_AUTHORS,
+                        )
+                    }
                 } else {
                     CorpusTopicNavigation.openAuthors(ctx, topicTag)
                 }
@@ -144,10 +172,15 @@ class CorpusTagsFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
             labels += ctx.getString(R.string.corpus_topic_updates)
             actions += {
                 if (isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)) {
-                    showRankUpgradeSheet(
-                        TemplateRoute.CORPUS_LIBRARY,
-                        RankUpgradeSheet.Trigger.TOPIC_ACTION,
-                    )
+                    if (showRankUpgradeSheet(TemplateRoute.CORPUS_LIBRARY, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                        trackRankGateActionBlock(
+                            analytics = analytics,
+                            entitlements = entitlements,
+                            route = TemplateRoute.CORPUS_LIBRARY,
+                            trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                            method = Analytics.RankGateBlockMethod.TOPIC_UPDATES,
+                        )
+                    }
                 } else {
                     CorpusTopicNavigation.openUpdates(
                         ctx,

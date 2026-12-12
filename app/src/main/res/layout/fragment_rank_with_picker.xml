@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  带顶栏筛选胶囊的榜单宿主布局：年代收藏榜（YearRankFragment）、本月新作榜（MonthRankFragment）、
+  当前最热（FragmentRecentRecommend）共用。
+  - 彻底移除 TabLayout 上下方额外多出一整行下拉条的反人类三层堆叠；
+  - 顶栏左侧为页面标题（左对齐 + weight=1 防长译文碰撞），右侧为现代磨砂胶囊 RankToolbarPickerPill；
+  - 下方仅保留一层清晰的插画 / 漫画 / 小说 TabLayout，内容流紧接其下无多余占位。
+-->
+<ceui.pixiv.widgets.TopInsetLinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/shaftToolbarBackground"
+    android:orientation="vertical">
+
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <com.google.android.material.appbar.AppBarLayout
+            android:id="@+id/app_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/shaftToolbarBackground">
+
+            <androidx.appcompat.widget.Toolbar
+                android:id="@+id/toolbar"
+                android:layout_width="match_parent"
+                android:layout_height="?attr/actionBarSize"
+                android:elevation="@dimen/six_dp"
+                android:theme="?attr/shaftAppBarOverlay"
+                app:contentInsetEnd="0dp"
+                app:contentInsetStartWithNavigation="0dp"
+                app:layout_scrollFlags="scroll|enterAlways"
+                app:navigationIcon="@drawable/ic_toolbar_back_24"
+                app:popupTheme="@style/AppTheme.PopupOverlay"
+                app:title=" "
+                app:titleTextColor="?attr/shaftOnToolbar">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingEnd="12dp">
+
+                    <TextView
+                        android:id="@+id/toolbar_title"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/montserrat_semi_bold"
+                        android:singleLine="true"
+                        android:textColor="?attr/shaftOnToolbar"
+                        android:textSize="18sp" />
+
+                    <ceui.pixiv.ui.recommend.RankToolbarPickerPill
+                        android:id="@+id/picker_pill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+
+                </LinearLayout>
+
+            </androidx.appcompat.widget.Toolbar>
+
+            <com.google.android.material.tabs.TabLayout
+                android:id="@+id/tab_layout"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:background="?attr/shaftToolbarBackground"
+                app:tabGravity="fill"
+                app:tabIndicatorColor="?attr/shaftOnToolbar"
+                app:tabIndicatorFullWidth="false"
+                app:tabMode="fixed"
+                app:tabSelectedTextColor="?attr/shaftOnToolbar"
+                app:tabTextColor="?attr/shaftOnToolbarMuted" />
+
+        </com.google.android.material.appbar.AppBarLayout>
+
+        <androidx.viewpager.widget.ViewPager
+            android:id="@+id/view_pager"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="?android:attr/colorBackground"
+            app:layout_behavior="@string/appbar_scrolling_view_behavior" />
+
+        <ProgressBar
+            android:id="@+id/rank_loading"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="gone" />
+
+    </androidx.coordinatorlayout.widget.CoordinatorLayout>
+
+</ceui.pixiv.widgets.TopInsetLinearLayout>

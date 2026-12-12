@@ -3,9 +3,14 @@ package ceui.pixiv.ui.common
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.View
+import androidx.cardview.widget.CardView
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import androidx.core.content.ContextCompat
@@ -87,6 +92,11 @@ internal val PAYLOAD_ILLUST_LIKE_VISIBILITY_CHANGED = Any()
  * 「标记已关注画师作品」开关或关注状态变了的局部重绑标记：只重绘角标与主题色边框，不碰图和爱心。
  */
 internal val PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED = Any()
+
+/**
+ * 本地「已下载 / 部分下载」索引预热完成或下载记录变更的局部重绑标记：只重绘角标，不碰图和爱心。
+ */
+internal val PAYLOAD_ILLUST_DOWNLOAD_MARKER_CHANGED = Any()
 
 /**
  * Glide 请求去重 key（存在 ImageView 的 tag 上）。带 [blurred]：屏蔽态切换时 URL 和尺寸都没变，
@@ -190,9 +200,7 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
             if (cell.binding.root.getTag(R.id.tag_feed_thumbnail_load_failed) == true) {
                 FeedThumbnailFailureNotifier.checkAfterLayout(cell.binding.root)
             }
-            val spoilered = cell.itemOrNull?.let {
-                IllustMuteStore.isMuted(it.illust.id) || IllustNovelFilter.shouldBlurAi(it.illust)
-            }
+            val spoilered = cell.itemOrNull?.let { isIllustSpoilered(it.illust) }
             if (spoilered == true) {
                 cell.binding.spoilerParticles.setParticleAnimationRunning(true)
             }
@@ -213,7 +221,8 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
             val known = payloads.all {
                 it === PAYLOAD_ILLUST_LIKE_CHANGED || it === PAYLOAD_ILLUST_SPOILER_CHANGED ||
                     it === PAYLOAD_ILLUST_LIKE_VISIBILITY_CHANGED ||
-                    it === PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED
+                    it === PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED ||
+                    it === PAYLOAD_ILLUST_DOWNLOAD_MARKER_CHANGED
             }
             if (known) {
                 if (payloads.any { it === PAYLOAD_ILLUST_LIKE_CHANGED }) {
@@ -221,12 +230,12 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
                 }
                 val hasSpoilerPayload = payloads.any { it === PAYLOAD_ILLUST_SPOILER_CHANGED }
                 val hasFollowMarkerPayload = payloads.any { it === PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED }
+                val hasDownloadMarkerPayload = payloads.any { it === PAYLOAD_ILLUST_DOWNLOAD_MARKER_CHANGED }
                 if (hasSpoilerPayload) {
                     val bean = cell.item.illust
                     // 一律用 illust.id（Long）当名单 key：legacy bean.id 是 int，
                     // 两边混着用早晚会在同一份名单里对不上号
-                    val spoilered = IllustMuteStore.isMuted(cell.item.illust.id) ||
-                        IllustNovelFilter.shouldBlurAi(cell.item.illust)
+                    val spoilered = isIllustSpoilered(bean)
                     loadIllustImage(cell.binding, bean, spoilered)
                     // 这条路径是用户刚点下「屏蔽 / 取消屏蔽」的那一下：粒子淡进淡出，
                     // 跟 Glide 换图的 crossfade 同步，不要硬切
@@ -245,23 +254,24 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
                 } else if (payloads.any { it === PAYLOAD_ILLUST_LIKE_VISIBILITY_CHANGED }) {
                     applyIllustSpoilerMask(
                         cell.binding,
-                        IllustMuteStore.isMuted(cell.item.illust.id) ||
-                            IllustNovelFilter.shouldBlurAi(cell.item.illust),
+                        isIllustSpoilered(cell.item.illust),
                         SnapshotIndex.entryFor(cell.item.illust.id) != null,
                         followedMarked = isFollowedAuthorMarked(cell.item),
                     )
                 }
-                if (hasFollowMarkerPayload) {
+                if (hasFollowMarkerPayload || hasDownloadMarkerPayload) {
                     val bean = cell.item.illust
-                    val spoilered = IllustMuteStore.isMuted(bean.id) ||
-                        IllustNovelFilter.shouldBlurAi(bean)
                     val followedMarked = isFollowedAuthorMarked(cell.item)
-                    boundShowFollowedAuthorMarker = shouldShowFollowedAuthorMarker
+                    val downloadState = downloadBadgeStateOf(cell.item)
                     val aiWork = IllustNovelFilter.isAiWork(bean)
                     cell.binding.badgeRow.setBadges(
-                        buildBadges(bean, cell.binding.root.resources, aiWork, followedMarked),
+                        buildBadges(bean, cell.binding.root.resources, aiWork, followedMarked, downloadState),
                     )
-                    applyFollowedCardBorder(cell.binding, show = followedMarked && !spoilered)
+                    if (hasFollowMarkerPayload) {
+                        boundShowFollowedAuthorMarker = shouldShowFollowedAuthorMarker
+                        val spoilered = isIllustSpoilered(bean, aiWork)
+                        applyFollowedCardBorder(cell.binding, show = followedMarked && !spoilered)
+                    }
                 }
                 true
             } else {
@@ -284,14 +294,12 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
         // 「这条算不算 AI」一次 bind 只问一次：标签规则要逐条规范化比较，是这条链路上最贵的一步。
         // 打码判定与 AI 角标都从这一份结果上取，别让同一张卡把标签匹配跑两遍。
         val aiWork = IllustNovelFilter.isAiWork(display)
-        val excludeAi = Shaft.sSettings.isDeleteAIIllust
         // 打码与否的真源是本地屏蔽名单 + AI 屏蔽强度，bind 时现读：别的页面改了屏蔽/设置，
         // 本页滑动复用一次就跟上（条目本身不带这个状态，见 PAYLOAD_ILLUST_SPOILER_CHANGED 的注释；
         // 没被回收的卡由 IllustFeedFragment.observeMuteRevision 补绑）
         // 伪装的卡不参与打码：封面只是一张占位图，糊它没有意义，反而会把快照标记一起藏掉，
         // 正好遮住这个调试开关要验的东西。
-        val spoilered = !fakeInvalid && (IllustMuteStore.isMuted(bean.id) ||
-                IllustNovelFilter.shouldBlurAi(display, excludeAi, aiWork))
+        val spoilered = !fakeInvalid && isIllustSpoilered(display, aiWork)
         // 粒子层只跟屏蔽态走：没被屏蔽的卡一律不画。之前首页推荐是「全员开」，
         // 整屏卡片都在跑逐帧粒子——既看不出是装饰还是屏蔽提示，也白烧一屏的帧。
         // View 本身不 clickable，不会截走卡片点击/长按。
@@ -307,8 +315,9 @@ internal fun IllustFeedFragment.staggerIllustRenderer():
         // 顺序与原布局一致：站长推荐 -> 已关注 -> R-18 -> 页数 -> W -> GIF -> AI -> NEW。
         boundShowFollowedAuthorMarker = shouldShowFollowedAuthorMarker
         val followedMarked = !fakeInvalid && isFollowedAuthorMarked(cell.item)
+        val downloadState = if (fakeInvalid) DownloadBadgeState.NONE else downloadBadgeStateOf(cell.item)
         cell.binding.badgeRow.setBadges(
-            buildBadges(display, cell.binding.root.resources, aiWork, followedMarked),
+            buildBadges(display, cell.binding.root.resources, aiWork, followedMarked, downloadState),
         )
         // 全量绑定可能是复用的卡换了条目：上一条残留的爆发动画/缩放必须清干净
         resetLikeAnim(cell.binding)
@@ -358,28 +367,98 @@ private fun IllustFeedFragment.applyIllustSpoilerMask(
 }
 
 /**
- * 已关注画师作品外框（#1417）：在 `card_content` 的 foreground 上绘制 2dp 主题色圆角描边
- * （与外层 CardView 8dp 圆角贴合），零额外 View，且不干扰 CardView 的点击涟漪。
- * Drawable 缓存在 view tag 上，ViewHolder 复用时零分配。
+ * 已关注画师作品外框（#1417）：记录标记状态在 `CardView` 的 tag 上，由 [FollowedCardBorderDecoration]
+ * 在 `RecyclerView.ItemDecoration.onDrawOver` 中统一绘制。
+ * 放在 CardView 裁剪之外绘制，使描边外沿只与父容器背景混合，彻底避免与卡片内图片在 `clipToOutline` 边界二次混色透白。
  */
 private fun applyFollowedCardBorder(binding: RecyIllustStaggerBinding, show: Boolean) {
-    val container = binding.cardContent
-    if (!show) {
-        if (container.foreground != null) {
-            container.foreground = null
+    val card = binding.root
+    val prev = card.getTag(R.id.tag_followed_border_drawable) as? Boolean
+    if (prev != show) {
+        card.setTag(R.id.tag_followed_border_drawable, show)
+        (card.parent as? View)?.invalidate()
+    }
+}
+
+/**
+ * 在 `RecyclerView` 顶层绘制已关注画师作品的 2dp 主题色圆角描边（#1417）。
+ * 外沿微外扩 1px 盖住 `CardView` 硬件 `clipToOutline` 的半透明边缘像素，抗锯齿过渡完全落在父容器背景上。
+ */
+internal class FollowedCardBorderDecoration : RecyclerView.ItemDecoration() {
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val borderRect = RectF()
+
+    private var cachedNightModeMask: Int = -1
+    private var cachedPrimaryColor: Int? = null
+    private var cachedBaseAlpha: Int = 255
+    private var cachedTotalStrokePx: Float = 0f
+    private var cachedInsetFromCard: Float = 0f
+
+    private fun ensurePaint(ctx: android.content.Context) {
+        val nightModeMask = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (cachedPrimaryColor != null && cachedNightModeMask == nightModeMask) return
+
+        val visibleStrokePx = ctx.dpF(2f)
+        val totalStrokePx = visibleStrokePx + OUTSET_PX
+        val baseColor = V3Palette.from(ctx).primary
+        cachedNightModeMask = nightModeMask
+        cachedPrimaryColor = baseColor
+        cachedBaseAlpha = Color.alpha(baseColor)
+        cachedTotalStrokePx = totalStrokePx
+        cachedInsetFromCard = totalStrokePx / 2f - OUTSET_PX
+
+        strokePaint.color = baseColor
+        strokePaint.strokeWidth = totalStrokePx
+    }
+
+    override fun onDrawOver(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
+        val childCount = parent.childCount
+        if (childCount == 0) return
+
+        var paintReady = false
+        for (i in 0 until childCount) {
+            val child = parent.getChildAt(i)
+            if (child.getTag(R.id.tag_followed_border_drawable) != true) continue
+            val card = child as? CardView ?: continue
+            val alpha = child.alpha
+            if (alpha <= 0f) continue
+
+            if (!paintReady) {
+                ensurePaint(parent.context)
+                paintReady = true
+            }
+
+            val left = child.left + child.translationX
+            val top = child.top + child.translationY
+            val right = child.right + child.translationX
+            val bottom = child.bottom + child.translationY
+            borderRect.set(
+                left + cachedInsetFromCard,
+                top + cachedInsetFromCard,
+                right - cachedInsetFromCard,
+                bottom - cachedInsetFromCard,
+            )
+            val cornerRadius = (card.radius + OUTSET_PX - cachedTotalStrokePx / 2f).coerceAtLeast(0f)
+            strokePaint.alpha = (cachedBaseAlpha * alpha).toInt().coerceIn(0, 255)
+
+            val scaleX = child.scaleX
+            val scaleY = child.scaleY
+            if (scaleX != 1f || scaleY != 1f) {
+                val save = c.save()
+                c.scale(scaleX, scaleY, (left + right) / 2f, (top + bottom) / 2f)
+                c.drawRoundRect(borderRect, cornerRadius, cornerRadius, strokePaint)
+                c.restoreToCount(save)
+            } else {
+                c.drawRoundRect(borderRect, cornerRadius, cornerRadius, strokePaint)
+            }
         }
-        return
     }
-    val cached = container.getTag(R.id.tag_followed_border_drawable) as? GradientDrawable
-    val stroke = cached ?: GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = container.context.dpF(8f)
-        setColor(Color.TRANSPARENT)
-        setStroke(container.context.dp(2), V3Palette.from(container.context).primary)
-        container.setTag(R.id.tag_followed_border_drawable, this)
-    }
-    if (container.foreground !== stroke) {
-        container.foreground = stroke
+
+    private companion object {
+        const val OUTSET_PX = 1f
     }
 }
 
@@ -400,8 +479,12 @@ private fun IllustFeedFragment.updateSnapshotButton(binding: RecyIllustStaggerBi
 }
 
 /** 卡片此刻是不是屏蔽态（本地屏蔽名单 + AI 屏蔽强度）。局部重绑路径共用，口径与全量绑定一致。 */
-private fun isIllustSpoilered(bean: Illust): Boolean =
-    IllustMuteStore.isMuted(bean.id) || IllustNovelFilter.shouldBlurAi(bean)
+private fun IllustFeedFragment.isIllustSpoilered(bean: Illust, aiWork: Boolean? = null): Boolean {
+    if (IllustMuteStore.isMuted(bean.id)) return true
+    if (skipAiFilter) return false
+    return if (aiWork == null) IllustNovelFilter.shouldBlurAi(bean)
+    else IllustNovelFilter.shouldBlurAi(bean, Shaft.sSettings.isDeleteAIIllust, aiWork)
+}
 
 /**
  * 只按元数据驱动宽高比（钳到宽的 0.6~2.0 倍，对齐 IAdapter），不等 Glide 量像素；
@@ -563,14 +646,24 @@ private fun buildBadges(
     res: Resources,
     aiWork: Boolean,
     followedMarked: Boolean = false,
+    downloadState: DownloadBadgeState = DownloadBadgeState.NONE,
 ): List<IllustBadgeRowView.Badge> {
-    val out = ArrayList<IllustBadgeRowView.Badge>(5)
+    val out = ArrayList<IllustBadgeRowView.Badge>(6)
     // 只有 trending repo 注入 trendingScore，其他页 null 走「不显示」（对齐 IAdapter 复用语义）
     formatTrendingScore(bean.trendingScore)?.let {
         out += IllustBadgeRowView.Badge(res.getString(R.string.illust_badge_trending_score, it), amber = true)
     }
     if (followedMarked) {
         out += IllustBadgeRowView.Badge(res.getString(R.string.illust_badge_followed), accent = true)
+    }
+    when (downloadState) {
+        DownloadBadgeState.FULL -> {
+            out += IllustBadgeRowView.Badge(res.getString(R.string.illust_badge_downloaded), accent = true)
+        }
+        DownloadBadgeState.PARTIAL -> {
+            out += IllustBadgeRowView.Badge(res.getString(R.string.illust_badge_partially_downloaded), accent = true)
+        }
+        DownloadBadgeState.NONE -> Unit
     }
     if (bean.isR18File()) {
         out += IllustBadgeRowView.Badge(res.getString(R.string.illust_badge_r18))

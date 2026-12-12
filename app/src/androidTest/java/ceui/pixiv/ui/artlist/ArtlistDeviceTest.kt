@@ -20,11 +20,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import ceui.lisa.R
 import ceui.lisa.activities.TemplateActivity
 import ceui.lisa.activities.Shaft
+import ceui.loxia.User
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.feeds.FeedFragment
 import ceui.pixiv.feeds.FeedViewModel
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.ui.common.IllustMuteStore
+import ceui.pixiv.ui.common.MutedUserStore
 import ceui.pixiv.ui.navigation.TemplateRoute
 import ceui.pixiv.witstudio.theme.color
 import com.bumptech.glide.Glide
@@ -143,23 +145,25 @@ class ArtlistDeviceTest {
         ArtlistRepository.apiOverride = local
         val oldAi = Shaft.sSettings.isDeleteAIIllust
         val oldStrength = Shaft.sSettings.aiBlockStrength
+        val mutedAuthor = User(id = 2000000999L, name = "MutedTestAuthor")
         val work = Gson().fromJson("""{"id":2000000001,"type":"illust","title":"过滤测试","visible":true,"restrict":0,"x_restrict":0,"illust_ai_type":2,"page_count":1,"meta_single_page":{"original_image_url":"https://i.pximg.net/test-original.jpg"},"image_urls":{"medium":"https://i.pximg.net/test.jpg"}}""", Illust::class.java)
+        val mutedAuthorWork = work.copy(id = 2000000101L, user = mutedAuthor)
         var listId = 0L
         val wasMuted = IllustMuteStore.isMuted(work.id)
+        val wasAuthorMuted = MutedUserStore.isMuted(mutedAuthor.id)
         try {
             Shaft.sSettings.setDeleteAIIllust(true)
             Shaft.sSettings.aiBlockStrength = 1
-            assertNull("AI blur must not expose a clear cover", artlistCoverUrl(work))
+            assertEquals("Artlist covers must stay visible under AI blur", work.image_urls?.medium, artlistCoverUrl(work))
             Shaft.sSettings.setDeleteAIIllust(false)
             IllustMuteStore.setMuted(work.id, true) { work }
             assertNull(artlistCoverUrl(work))
             IllustMuteStore.setMuted(work.id, false)
             assertEquals(work.image_urls?.medium, artlistCoverUrl(work))
 
-            Shaft.sSettings.setDeleteAIIllust(true)
-            Shaft.sSettings.aiBlockStrength = 0
+            MutedUserStore.setMuted(mutedAuthor.id, true) { mutedAuthor }
             listId = ArtlistRepository.create(uid, ArtlistCreate("分页过滤", "", "Test", UUID.randomUUID().toString())).id
-            for (index in 0..30) ArtlistRepository.add(uid, listId, work.copy(id = work.id + index))
+            for (index in 0..30) ArtlistRepository.add(uid, listId, mutedAuthorWork.copy(id = mutedAuthorWork.id + index))
             ActivityScenario.launch<TemplateActivity>(intent(TemplateRoute.ARTLIST_DETAIL, listId)).use { scenario ->
                 awaitUi(scenario) { f ->
                     val detail = f as? ArtlistDetailFragment ?: return@awaitUi false
@@ -177,29 +181,51 @@ class ArtlistDeviceTest {
             Shaft.sSettings.setDeleteAIIllust(oldAi)
             Shaft.sSettings.aiBlockStrength = oldStrength
             IllustMuteStore.setMuted(work.id, wasMuted) { work }
+            MutedUserStore.setMuted(mutedAuthor.id, wasAuthorMuted) { mutedAuthor }
         }
     }
 
     @Test fun renderProductionCardsInDayNightNarrowAndLargeText() {
         val photo = instrumentation.context.assets.open("plaza-figma/imgGaleryImg.png").use { BitmapFactory.decodeStream(it) }
         try {
+            val now = System.currentTimeMillis()
+            val sample = Artlist(
+                id = 42L,
+                uid = 1L,
+                name = "想住进画里的夏天：海风、晚霞和回家的路",
+                description = "把喜欢的风景放在一起。\n这是一段较长的简介，用来检查窄屏和字体放大后的阅读与换行。",
+                ownerName = "一个很长的创建者名字",
+                workCount = 48,
+                saveCount = 126,
+                saved = false,
+                cover = null,
+                overlapCount = 5,
+                createdAt = now - 86_400_000L * 5,
+                updatedAt = now - 3_600_000L * 3,
+            )
             for (dark in listOf(false, true)) for (large in listOf(false, true)) instrumentation.runOnMainSync {
                 val config = Configuration(target.resources.configuration).apply {
                     densityDpi = 160; fontScale = if (large) 1.6f else 1f
                     uiMode = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
                 }
                 val context = ContextThemeWrapper(target.createConfigurationContext(config), R.style.AppTheme)
-                val card = ArtlistCardView(context, header = true)
+                val card = ArtlistCardView(context)
                 card.setBackgroundColor(context.color(R.color.v3_bg))
-                card.bind(Artlist(1, 1, "想住进画里的夏天：海风、晚霞和回家的路", "把喜欢的风景放在一起。\n这是一段较长的简介，用来检查窄屏和字体放大后的阅读与换行。", "一个很长的创建者名字", 48, 126, false, null))
-                card.action("开始浏览", true) {}; card.action("收藏画单") {}
-                val image = children(card).filterIsInstance<ImageView>().single()
-                Glide.with(image).clear(image); image.setImageBitmap(photo)
+                card.bind(
+                    item = sample,
+                    picker = false,
+                    isOwner = false,
+                    showCuratorRow = true,
+                    onQuickActionClick = {},
+                    onOwnerClick = {},
+                    onClick = {},
+                )
+                card.setCoverBitmapForTest(photo)
                 val width = if (large) 320 else 412
                 card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
                 card.layout(0, 0, width, card.measuredHeight)
-                children(card).filterIsInstance<TextView>().filter { it.visibility == View.VISIBLE }.forEach { label ->
-                    assertTrue("Text must have usable width", label.width > 0)
+                children(card).filterIsInstance<TextView>().filter { it.visibility == View.VISIBLE && it.text.isNotEmpty() }.forEach { label ->
+                    assertTrue("Text '${label.text}' must have usable width", label.width > 0)
                 }
                 val bitmap = Bitmap.createBitmap(width, card.measuredHeight, Bitmap.Config.ARGB_8888)
                 card.draw(Canvas(bitmap))

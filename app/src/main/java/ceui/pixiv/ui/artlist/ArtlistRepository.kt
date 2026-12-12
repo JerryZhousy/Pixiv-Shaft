@@ -2,21 +2,26 @@ package ceui.pixiv.ui.artlist
 
 import ceui.lisa.R
 import ceui.lisa.activities.Shaft
+import ceui.lisa.helper.IllustNovelFilter
+import ceui.lisa.http.fromJson
 import ceui.lisa.model.ListIllust
 import ceui.pixiv.api.Client
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.utils.fetchFullIllustDetail
 import ceui.pixiv.utils.isFullDetail
-import com.google.gson.JsonParser
+import com.google.gson.Gson
+import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import retrofit2.Response
 import java.io.IOException
 
 object ArtlistRepository {
+    private val errorGson = Gson()
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
     @androidx.annotation.VisibleForTesting
@@ -35,27 +40,114 @@ object ArtlistRepository {
         catch (e: IOException) { throw IOException(message(R.string.artlist_network_error), e) }
         checkAccount(uid)
         if (!response.isSuccessful) {
-            val code = runCatching { JsonParser.parseString(response.errorBody()?.string()).asJsonObject["error"].asString }.getOrNull()
-            val resource = when {
-                code == "uid_forbidden" -> R.string.artlist_account_changed
-                response.code() == 401 -> R.string.artlist_login_required
-                response.code() == 403 -> R.string.artlist_forbidden
-                response.code() == 404 -> R.string.artlist_not_found
-                response.code() == 429 -> R.string.artlist_busy_error
-                code == "artlist_limit" || code == "artlist_work_limit" -> R.string.artlist_limit_error
-                code == "artlist_work_unavailable" -> R.string.artlist_work_unavailable
-                response.code() == 400 -> R.string.artlist_invalid_error
-                else -> R.string.artlist_network_error
-            }
-            throw IOException(message(resource))
+            throw buildHttpError(response)
         }
         val result = response.body() ?: throw IOException(message(R.string.artlist_network_error))
-        if (write) changes.value++
+        if (write) changes.update { it + 1 }
         return result
     }
 
     suspend fun lists(uid: Long, scope: String, before: Long?, workId: Long?, authorUid: Long? = null) =
         call(uid) { api.lists(scope, before, r18, workId, authorUid) }
+
+    /**
+     * Fetches the multi-lane discovery showcase payload from `GET /v1/artlists/discover`.
+     * Falls back to legacy `/v1/artlists` scopes when the backend has no discover route.
+     */
+    suspend fun discover(
+        uid: Long,
+        limit: Int = 8,
+        apiClient: ArtlistApi? = null,
+        maxR18: Int = r18,
+    ): ArtlistDiscoverResponse {
+        require(limit in 1..20)
+        val target = apiOverride ?: apiClient ?: api
+        checkAccount(uid)
+        val response = try {
+            target.discover(maxR18, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            throw IOException(message(R.string.artlist_network_error), e)
+        }
+        checkAccount(uid)
+        if (response.isSuccessful) {
+            val showcase = response.body() ?: throw IOException(message(R.string.artlist_network_error))
+            return showcase.copy(
+                featured = showcase.featured.mapNotNull { it.withDiscoverCover(maxR18) },
+                recommended = showcase.recommended.mapNotNull { it.withDiscoverCover(maxR18) },
+                fresh = showcase.fresh.mapNotNull { it.withDiscoverCover(maxR18) },
+            )
+        }
+        // Pre-discover backends route `/v1/artlists/discover` into `/v1/artlists/:id` (id = NaN -> 400)
+        // or return 404; transparently fall back to legacy `/v1/artlists` scopes in both cases.
+        val code = response.errorCode()
+        if (response.code() != 404 && !(response.code() == 400 && code == "invalid_parameter")) {
+            throw buildHttpError(response, code)
+        }
+        val visible = call(uid) { target.lists("all", null, maxR18, null, null) }.items
+            .mapNotNull { it.withDiscoverCover(maxR18) }
+        val featured = visible
+            .sortedWith(compareByDescending<Artlist> { it.saveCount }.thenByDescending { it.workCount }.thenByDescending { it.id })
+            .take(limit)
+            .map { item ->
+                val reason = if (item.saveCount >= 3) "trending" else "curated"
+                item.copy(highlightReason = item.highlightReason ?: reason)
+            }
+        val fresh = visible
+            .sortedWith(compareByDescending<Artlist> { if (it.updatedAt > 0L) it.updatedAt else it.createdAt }.thenByDescending { it.id })
+            .take(limit)
+            .map { item -> item.copy(highlightReason = item.highlightReason ?: "fresh") }
+        val recommended = if (uid > 0L) {
+            try {
+                call(uid) { target.lists("recommended", null, maxR18, null, null) }.items
+                    .mapNotNull { it.withDiscoverCover(maxR18) }
+                    .take(limit)
+                    .map { item ->
+                        val reason = when {
+                            item.overlapCount > 0 -> "overlap"
+                            item.saveCount >= 2 -> "trending"
+                            else -> "curated"
+                        }
+                        item.copy(highlightReason = item.highlightReason ?: reason)
+                    }
+            } catch (e: IOException) {
+                checkAccount(uid)
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        return ArtlistDiscoverResponse(
+            featured = featured,
+            recommended = recommended,
+            fresh = fresh,
+        )
+    }
+
+    private fun Response<*>.errorCode(): String? = runCatching {
+        errorBody()
+            ?.fromJson(errorGson, JsonObject::class.java)
+            ?.get("error")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+    }.getOrNull()
+
+    private fun buildHttpError(response: Response<*>, code: String? = response.errorCode()): IOException {
+        val resource = when {
+            code == "uid_forbidden" -> R.string.artlist_account_changed
+            response.code() == 401 -> R.string.artlist_login_required
+            response.code() == 403 -> R.string.artlist_forbidden
+            response.code() == 404 -> R.string.artlist_not_found
+            response.code() == 429 -> R.string.artlist_busy_error
+            code == "artlist_limit" || code == "artlist_work_limit" -> R.string.artlist_limit_error
+            code == "artlist_work_unavailable" -> R.string.artlist_work_unavailable
+            code == "invalid_cover_media" -> R.string.artlist_cover_invalid
+            response.code() == 400 -> R.string.artlist_invalid_error
+            else -> R.string.artlist_network_error
+        }
+        return IOException(message(resource))
+    }
     suspend fun userLists(uid: Long, authorUid: Long, before: Long?) =
         call(uid) { api.lists("user", before, r18, null, authorUid) }
     suspend fun byWork(uid: Long, workId: Long, limit: Int = 6) =
@@ -70,8 +162,15 @@ object ArtlistRepository {
     suspend fun related(uid: Long, id: Long, limit: Int = 6) =
         call(uid) { api.related(id, limit, r18) }
     suspend fun detail(uid: Long, id: Long) = call(uid) { api.detail(id, r18) }
-    suspend fun works(uid: Long, id: Long, cursor: String?): ListIllust = if (cursor == null) {
-        call(uid) { api.works(id, r18) }
+    suspend fun works(
+        uid: Long,
+        id: Long,
+        cursor: String?,
+        artist: Long? = null,
+        type: String? = null,
+        tag: String? = null,
+    ): ListIllust = if (cursor == null) {
+        call(uid) { api.works(id, r18, artist, type, tag) }
     } else {
         require(pageListId(cursor) == id) { "Invalid artlist cursor" }
         nextWorks(cursor, uid)
@@ -101,18 +200,39 @@ object ArtlistRepository {
         return call(uid, true) { api.add(id, uid, r18, ArtlistAdd(full)) }
     }
     suspend fun remove(uid: Long, id: Long, workId: Long) = call(uid, true) { api.remove(id, workId, uid, r18) }
-    suspend fun save(uid: Long, id: Long, saved: Boolean) = call(uid, true) {
+    suspend fun save(uid: Long, id: Long, saved: Boolean, apiClient: ArtlistApi? = null) = call(uid, true) {
+        val target = apiOverride ?: apiClient ?: api
         if (saved) {
             val user = SessionManager.loggedInUser
             val actor = ArtlistSaveActor(
                 actorName = user?.name?.takeIf { it.isNotBlank() },
                 actorAvatarUrl = user?.profile_image_urls?.medium?.takeIf { it.isNotBlank() },
             )
-            api.save(id, uid, r18, actor)
+            target.save(id, uid, r18, actor)
         } else {
-            api.unsave(id, uid, r18)
+            target.unsave(id, uid, r18)
         }
     }
     suspend fun delete(uid: Long, id: Long) = call(uid, true) { api.delete(id, uid) }
     private fun message(id: Int) = Shaft.getContext().getString(id)
+}
+
+/** A discovery card needs an artwork that can also be shown in its detail gallery. */
+private fun Artlist.withDiscoverCover(maxR18: Int): Artlist? {
+    if (workCount <= 0) return null
+    val visibleCover = (sequenceOf(cover).filterNotNull() + previewWorks.orEmpty())
+        .firstOrNull { work ->
+            (maxR18 > 0 || !IllustNovelFilter.hitsR18Filter(work)) &&
+                safeDiscoverWorkUrl(work) != null &&
+                !IllustNovelFilter.judgeTag(work)
+        } ?: return null
+    return if (visibleCover == cover) this else copy(cover = visibleCover)
+}
+
+internal fun safeDiscoverWorkUrl(work: Illust?): String? {
+    if (work == null || work.isUnavailable || IllustNovelFilter.judgeR18Filter(work) ||
+        IllustNovelFilter.judgeID(work) || IllustNovelFilter.judgeUserID(work)
+    ) return null
+    return work.image_urls?.let { it.medium?.takeIf(String::isNotBlank) ?: it.square_medium }
+        ?.takeIf(String::isNotBlank)
 }

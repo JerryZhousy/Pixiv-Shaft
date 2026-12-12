@@ -329,7 +329,13 @@ internal class CommunityNotificationRowView(context: Context) : FrameLayout(cont
 
         // Reply snippet quote block
         val snippet = item.snippet.trim()
-        if (snippet.isNotEmpty() && (item.type == "plaza_reply" || item.type == "plaza_comment_reply")) {
+        if (snippet.isNotEmpty() && (
+                item.type == "plaza_reply" ||
+                    item.type == "plaza_comment_reply" ||
+                    item.type == "artlist_comment" ||
+                    item.type == "artlist_comment_reply"
+                )
+        ) {
             quoteBox.isVisible = true
             quoteText.text = snippet
         } else {
@@ -339,7 +345,7 @@ internal class CommunityNotificationRowView(context: Context) : FrameLayout(cont
         // Target reference + relative time
         val timeLabel = DateParse.getTimeAgo(context, item.createdAt)
         val contextLabel = when {
-            item.type == "artlist_save" && item.targetTitle.isNotBlank() ->
+            (item.type == "artlist_save" || item.type == "artlist_comment") && item.targetTitle.isNotBlank() ->
                 context.getString(R.string.community_notif_target_artlist, item.targetTitle)
             item.targetTitle.isNotBlank() -> item.targetTitle
             else -> ""
@@ -426,8 +432,16 @@ internal class CommunityNotificationRowView(context: Context) : FrameLayout(cont
         val actionText = when (item.type) {
             "plaza_reply" -> context.getString(R.string.community_notif_action_reply_post)
             "plaza_comment_reply" -> context.getString(R.string.community_notif_action_reply_comment)
-            "plaza_like" -> context.getString(R.string.community_notif_action_like_post)
-            "plaza_react" -> context.getString(R.string.community_notif_action_react_post)
+            "artlist_comment" -> context.getString(R.string.community_notif_action_comment_artlist)
+            "artlist_comment_reply" -> context.getString(R.string.community_notif_action_reply_comment)
+            "plaza_like" -> context.getString(
+                if (item.replyId != null && item.artlistId != null) R.string.community_notif_action_like_comment
+                else R.string.community_notif_action_like_post,
+            )
+            "plaza_react" -> context.getString(
+                if (item.replyId != null && item.artlistId != null) R.string.community_notif_action_react_comment
+                else R.string.community_notif_action_react_post,
+            )
             "artlist_save" -> context.getString(R.string.community_notif_action_save_artlist)
             "community_follow" -> context.getString(R.string.community_notif_action_follow)
             else -> context.getString(R.string.community_notif_action_generic)
@@ -502,6 +516,11 @@ internal class ZeroPaddingInsetDrawable(
  * Tapping opens [TemplateRoute.NOTIFICATION_CENTER] directly on the community interaction tab.
  */
 internal class CommunityBellActionView(context: Context) : FrameLayout(context) {
+    private val pillBackdrop = View(context).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        isVisible = false
+    }
+
     private val icon = ImageView(context).apply {
         setImageResource(R.drawable.ic_notifications_black_24dp)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -533,6 +552,7 @@ internal class CommunityBellActionView(context: Context) : FrameLayout(context) 
 
         val iconTint = ceui.pixiv.ui.common.ToolbarThemeColors.foreground(context)
         icon.imageTintList = ColorStateList.valueOf(iconTint)
+        addView(pillBackdrop, LayoutParams(context.dp(38), context.dp(38), Gravity.CENTER))
         addView(icon, LayoutParams(context.dp(24), context.dp(24), Gravity.CENTER))
         addView(
             badge,
@@ -548,6 +568,23 @@ internal class CommunityBellActionView(context: Context) : FrameLayout(context) 
                     putExtra(NotificationPagerFragment.EXTRA_INITIAL_TAB, NotificationPagerFragment.TAB_COMMUNITY)
                 },
             )
+        }
+    }
+
+    /** Styles the bell into a floating circular V3 frosted chrome pill matching detail/list top bars. */
+    fun applyFrostedPillStyle(
+        @androidx.annotation.ColorInt iconColor: Int,
+        @androidx.annotation.ColorInt fillColor: Int,
+        @androidx.annotation.ColorInt strokeColor: Int,
+        strokePx: Int,
+    ) {
+        pillBackdrop.isVisible = true
+        pillBackdrop.background = shape(context.dpF(999f), fillColor, strokeColor, strokePx)
+        icon.imageTintList = ColorStateList.valueOf(iconColor)
+        (icon.layoutParams as? LayoutParams)?.let { lp ->
+            lp.width = context.dp(20)
+            lp.height = context.dp(20)
+            icon.layoutParams = lp
         }
     }
 

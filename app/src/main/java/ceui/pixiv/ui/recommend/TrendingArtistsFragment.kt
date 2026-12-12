@@ -17,6 +17,7 @@ import ceui.lisa.view.LinearItemDecoration
 import ceui.loxia.ImageUrls
 import ceui.loxia.User
 import ceui.pixiv.actions.PixivActions
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.feeds.FeedCell
 import ceui.pixiv.feeds.FeedFragment
 import ceui.pixiv.feeds.FeedItem
@@ -102,6 +103,8 @@ class TrendingArtistFeedFragment : FeedFragment() {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val window: String by lazy(LazyThreadSafetyMode.NONE) {
         requireArguments().getString(ARG_WINDOW) ?: TrendingArtistsFragment.WINDOW_WEEK
     }
@@ -122,14 +125,14 @@ class TrendingArtistFeedFragment : FeedFragment() {
             idOf = { it.user.id },
             transform = { item, followed -> item.withFollowed(followed) },
         ).bind(requireContext(), viewLifecycleOwner)
-        observeRankEntitlement(entitlements) { rerenderFeedState() }
+        observeRankEntitlement(entitlements, TemplateRoute.TRENDING_ARTISTS, analytics) { rerenderFeedState() }
     }
 
     override fun canLoadMore(state: FeedUiState): Boolean =
         super.canLoadMore(state) && !isRankPreviewGated(TemplateRoute.TRENDING_ARTISTS, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(TemplateRoute.TRENDING_ARTISTS, entitlements, visibleItems, state)
+        applyRankPreviewGate(TemplateRoute.TRENDING_ARTISTS, entitlements, analytics, visibleItems, state)
 
     override fun onListReady(listView: RecyclerView) {
         listView.addItemDecoration(LinearItemDecoration(12.ppppx))
@@ -138,7 +141,9 @@ class TrendingArtistFeedFragment : FeedFragment() {
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> {
         return listOf(
             artistRenderer(),
-            rankUpgradeFooterRenderer { showRankUpgradeSheet(it.route, previewCount = it.previewCount) },
+            rankUpgradeFooterRenderer(analytics, entitlements) {
+                showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+            },
         )
     }
 
@@ -267,14 +272,19 @@ class TrendingArtistsFeedSource(
 ) : FeedSource<String> {
 
     override suspend fun load(cursor: String?): FeedPage<String> {
-        val resp: ShaftApiV2.TrendingUsersResponse = if (cursor == null) {
+        val resumed = RankPreviewPaging.isResume(cursor)
+        val resp: ShaftApiV2.TrendingUsersResponse = if (cursor == null || resumed) {
             ShaftApiV2Client.service.trendingUsers(window = window, limit = limitN)
         } else {
             ShaftApiV2Client.service.trendingUsersByUrl(cursor)
         }
         val base = resp.offset ?: 0
         val items = resp.items.mapIndexedNotNull { i, item -> mapItem(item, base + i + 1) }
-        return FeedPage(items, resp.next_url?.takeIf { it.isNotEmpty() })
+        return FeedPage(
+            items,
+            RankPreviewPaging.nextCursor(
+                resp.next_url, resp.preview, resp.items.size, DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT, resumed),
+        )
     }
 
     companion object {

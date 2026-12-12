@@ -16,6 +16,7 @@ import ceui.lisa.network.ShaftApiV2
 import ceui.lisa.network.ShaftApiV2Client
 import ceui.lisa.utils.Params
 import ceui.lisa.view.LinearItemDecoration
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.model.Illust
 import ceui.loxia.Novel
 import ceui.pixiv.feeds.FeedFragment
@@ -111,6 +112,8 @@ class SeriesRankFeedFragment : FeedFragment() {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val type: String by lazy(LazyThreadSafetyMode.NONE) {
         requireArguments().getString(ARG_TYPE) ?: RankType.MANGA
     }
@@ -137,6 +140,7 @@ class SeriesRankFeedFragment : FeedFragment() {
         applyRankPreviewGate(
             route = TemplateRoute.SERIES_RANK,
             entitlements = entitlements,
+            analytics = analytics,
             visibleItems = visibleItems,
             state = state,
             isAuxiliaryItem = { it is RankNoticeItem },
@@ -144,14 +148,16 @@ class SeriesRankFeedFragment : FeedFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        observeRankEntitlement(entitlements) { rerenderFeedState() }
+        observeRankEntitlement(entitlements, TemplateRoute.SERIES_RANK, analytics) { rerenderFeedState() }
     }
 
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> {
         return listOf(
             noticeRenderer(),
             seriesRenderer(),
-            rankUpgradeFooterRenderer { showRankUpgradeSheet(it.route, previewCount = it.previewCount) },
+            rankUpgradeFooterRenderer(analytics, entitlements) {
+                showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+            },
         )
     }
 
@@ -250,7 +256,8 @@ class SeriesRankFeedSource(
 ) : FeedSource<String> {
 
     override suspend fun load(cursor: String?): FeedPage<String> {
-        val resp: ShaftApiV2.SeriesRankResponse = if (cursor == null) {
+        val resumed = RankPreviewPaging.isResume(cursor)
+        val resp: ShaftApiV2.SeriesRankResponse = if (cursor == null || resumed) {
             ShaftApiV2Client.service.discoverSeries(type = type)
         } else {
             ShaftApiV2Client.service.discoverSeriesByUrl(cursor)
@@ -267,7 +274,11 @@ class SeriesRankFeedSource(
         } else {
             items
         }
-        return FeedPage(withNotice, resp.next_url?.takeIf { it.isNotEmpty() })
+        return FeedPage(
+            withNotice,
+            RankPreviewPaging.nextCursor(
+                resp.next_url, resp.preview, resp.items.orEmpty().size, DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT, resumed),
+        )
     }
 
     companion object {

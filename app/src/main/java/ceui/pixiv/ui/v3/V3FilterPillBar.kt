@@ -9,6 +9,7 @@ import android.widget.TextView
 import androidx.core.view.doOnLayout
 import ceui.lisa.R
 import ceui.pixiv.ui.notification.ZeroPaddingInsetDrawable
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import ceui.pixiv.witstudio.theme.V3Palette
 import ceui.pixiv.witstudio.theme.color
 import ceui.pixiv.witstudio.theme.dp
@@ -29,6 +30,7 @@ import ceui.pixiv.witstudio.theme.v3Font
 internal class V3FilterPillBar(
     context: Context,
     labels: List<CharSequence>,
+    showDivider: Boolean = true,
     onSelect: (Int) -> Unit,
 ) : LinearLayout(context) {
 
@@ -63,11 +65,18 @@ internal class V3FilterPillBar(
     init {
         orientation = VERTICAL
         addView(scroller, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, 1))
+        if (showDivider) {
+            addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, 1))
+        }
 
         chips = labels.mapIndexed { index, text ->
             buildChip(text).also { chip ->
-                chip.setOnClickListener { onSelect(index) }
+                chip.setOnClickListener {
+                    if (index != selectedIndex) {
+                        WitHaptics.selection(it)
+                    }
+                    onSelect(index)
+                }
                 strip.addView(
                     chip,
                     LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {

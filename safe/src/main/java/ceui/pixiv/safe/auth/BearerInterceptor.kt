@@ -23,6 +23,13 @@ object AuthRoutes {
             path == "/v2/history/changes" || path == "/v2/history/windows" ||
             (path == "/v2/history/search" && request.method == "POST") ||
             path == "/v2/history/details" || path == "/v2/history/mutations" ||
+            // 跨端云同步 V2（免费全量开放，走标准账号 Bearer，零配对门槛，不含第三方密钥）。
+            path.startsWith("/v2/sync/") ||
+            // 跨端扫码登录：已登录扫描端动作（扫码认领/授权/拒绝）严格走标准账号 Bearer；
+            // 未登录目标端的 create/poll/cancel 不走 Bearer。
+            path == "/v2/auth/qr/scan" ||
+            path == "/v2/auth/qr/approve" ||
+            path == "/v2/auth/qr/reject" ||
             path == "/v1/artlists" || path.startsWith("/v1/artlists/") ||
             path.startsWith("/v1/works/") ||
             path.startsWith("/v1/users/") ||
@@ -33,6 +40,8 @@ object AuthRoutes {
             path.startsWith("/v1/referral/") ||
             path == "/v1/invite-codes/redeem" ||
             path == "/v1/invite-codes/me" ||
+            // 付费榜单票据同理只收 Bearer：票据就是「这个 uid 付过钱」的凭证。
+            path == "/v1/entitlement/rank-ticket" ||
             path.endsWith("/v1/push/ack")
     }
 }

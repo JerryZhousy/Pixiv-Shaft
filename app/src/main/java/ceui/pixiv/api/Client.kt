@@ -8,6 +8,7 @@ import ceui.lisa.http.CronetInterceptor
 import ceui.lisa.http.CfPreferredDns
 import ceui.lisa.http.IPv4OnlyDns
 import ceui.lisa.http.WebApiTimeouts
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.auth.AuthSessionManager
 import ceui.pixiv.auth.DebugAppAuthorization
 import ceui.pixiv.auth.MediaAuthSessionManager
@@ -27,9 +28,12 @@ import ceui.pixiv.shaftapi.ClientVersionInterceptor
 import ceui.pixiv.shaftapi.MediaApi
 import ceui.pixiv.shaftapi.MediaHttpTransport
 import ceui.pixiv.shaftapi.PixshaftApi
+import ceui.pixiv.shaftapi.RankTicketInterceptor
 import ceui.pixiv.shaftapi.ShaftHmac
 import ceui.pixiv.shaftapi.TranslateUserAgentInterceptor
 import ceui.pixiv.ui.history.HistoryV2Api
+import ceui.pixiv.ui.usage.MembershipTier
+import ceui.pixiv.ui.usage.effectiveOwnedTier
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -121,6 +125,14 @@ object Client {
         clientManager.createPixshaftService(HistoryV2Api::class.java)
     }
 
+    val cloudSync: ceui.pixiv.sync.CloudSyncApi by lazy {
+        clientManager.createPixshaftService(ceui.pixiv.sync.CloudSyncApi::class.java)
+    }
+
+    val qrLogin: ceui.pixiv.qrlogin.QrLoginApi by lazy {
+        clientManager.createPixshaftService(ceui.pixiv.qrlogin.QrLoginApi::class.java)
+    }
+
     val artlists: ceui.pixiv.ui.artlist.ArtlistApi by lazy {
         clientManager.createPixshaftService(ceui.pixiv.ui.artlist.ArtlistApi::class.java)
     }
@@ -144,6 +156,29 @@ object Client {
     val mediaAPI: MediaApi by lazy {
         clientManager.createMediaService(MediaApi::class.java)
     }
+
+    /** 付费榜单票据拦截器：统一经已登记的 legacy bridge 懒解析进程级 [ceui.pixiv.shaftapi.RankTicketProvider]。 */
+    internal fun createRankTicketInterceptor(): RankTicketInterceptor =
+        RankTicketInterceptor.create(
+            ticketSource = { Shaft.getContext().appServices().rankTicketProvider },
+            onEvent = { event ->
+                runCatching {
+                    val services = Shaft.getContext().appServices()
+                    val tier = if (BuildConfig.IS_LITE) {
+                        MembershipTier.FREE
+                    } else {
+                        services.remoteAppConfig.nana7miPlan.effectiveOwnedTier()
+                    }
+                    services.analytics.rankGateServerEvent(
+                        route = event.route,
+                        requiredTier = event.requiredTier,
+                        currentTier = Analytics.userTierOf(tier, SessionManager.isLoggedIn),
+                        result = event.result,
+                        hadTicket = event.hadTicket,
+                    )
+                }
+            },
+        )
 }
 
 class ClientManager {
@@ -289,6 +324,8 @@ class ClientManager {
                 .retryOnConnectionFailure(true)
                 .followRedirects(!BuildConfig.DEBUG)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                // 付费榜单票据（X-Shaft-Entitlement）只属于 pixshaft.com 的榜单路由，媒体 client 不挂。
+                .apply { if (baseUrl == PIXSHAFT_API_HOST) addInterceptor(Client.createRankTicketInterceptor()) }
                 // PixShaft Auth V2 is independent from Pixiv OAuth. The application
                 // interceptor attaches/bootstraps our short access token; OkHttp's
                 // Authenticator performs one single-flight refresh after an
@@ -337,7 +374,11 @@ class ClientManager {
                     val message =
                         when {
                             !ShaftHmac.isConfigured -> null
-                            path.contains("/v1/account/") || path.endsWith("/v1/push/ack") ->
+                            path.contains("/v1/account/") ||
+                                path.endsWith("/v1/push/ack") ||
+                                path == "/v2/auth/qr/create" ||
+                                path == "/v2/auth/qr/poll" ||
+                                path == "/v2/auth/qr/cancel" ->
                                 req.body?.let { body ->
                                     Buffer().also { body.writeTo(it) }.readUtf8()
                                 }

@@ -11,28 +11,61 @@ on:
     branches:
       - master
       - classic
-    paths-ignore:
-      - '**.md'
-      - '**.txt'
-      - 'renovate.json'
-      - '.gitignore'
-      - '.github/**'
-      - '.idea/**'
-      - '!.github/workflows/**'
+    paths:
+      - '**'
+      - '!**.md'
+      - '!**.txt'
+      - '!renovate.json'
+      - '!.gitignore'
+      - '!.github/**'
+      - '!.idea/**'
+      - '.github/workflows/**'
+      - '.github/actions/gradle-task-timings/**'
+      - '.github/actions/restore-hosted-gradle-cache/**'
   workflow_dispatch:
 
 env:
   ORIGINAL_PROJECT: "CeuiLiSA/Pixiv-Shaft"
-  GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build apk
+  classify_classic_push:
+    name: Reuse successful PR CI for classic merges
+    if: github.repository == 'CeuiLiSA/Pixiv-Shaft' && github.event_name == 'push' && github.ref == 'refs/heads/classic'
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip_ci: ${{ steps.merge_ci.outputs.skip_ci }}
+      google_lite_required: ${{ steps.merge_ci.outputs.google_lite_required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/classic_ci.py
+          sparse-checkout-cone-mode: false
+      - name: Match successful PR CI to the merged tree
+        id: merge_ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/classic_ci.py deduplicate
+
+  # 仅可信事件（官方仓库 push / tag / workflow_dispatch）路由到 Mac Studio 自托管 runner；
+  # 所有 pull_request（含外部 fork PR）严格隔离在 GitHub 官方 ubuntu-24.04 沙箱中执行。
+  # Mac Studio 保持四路并行。GitHub 托管 runner 通过同轮 artifact 复用预热产物。
+  verify_github_tests:
+    name: Mac | GitHub and library unit tests + ktlint
+    needs: classify_classic_push
+    if: &run_macos_ci >-
+      ${{ !cancelled() && github.repository == 'CeuiLiSA/Pixiv-Shaft'
+        && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        && needs.classify_classic_push.outputs.skip_ci != 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, pixiv-shaft]
 
     steps:
       - name: Clone repo
@@ -40,48 +73,598 @@ jobs:
         with:
           submodules: 'true'
           fetch-depth: 0
+          clean: ${{ runner.os != 'macOS' }}
+
+      - name: Clean workspace preserving incremental Gradle caches (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          git clean -ffdx -e '/.gradle/' -e '/.kotlin/' -e '/build/' -e '/*/build/' -e '/*/.cxx/'
+          rm -rf */build/reports/tests */build/test-results
+
+      - name: Verify JDK 17 (self-hosted macOS)
+        if: runner.os == 'macOS'
+        run: java -version
+
+      - &grant_gradlew
+        name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      # 使用独立 JVM 进程的 ktlint-cli 校验本次变更涉及的 Kotlin 代码风格（新增文件全量、修改文件增量行），
+      # 既避免 kotlinter 污染 buildscript classpath，也防止旧文件历史风格债阻塞小改动 PR。
+      - &check_ktlint
+        name: Check Kotlin formatting (ktlint)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify -q HEAD^2 >/dev/null; then
+              python3 scripts/ktlint_changed.py --base HEAD^1 --head HEAD
+            else
+              python3 scripts/ktlint_changed.py --base "$PR_BASE_SHA" --head HEAD --triple-dot
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ]; then
+            python3 scripts/ktlint_changed.py --base "$PUSH_BEFORE_SHA" --head HEAD
+          else
+            python3 scripts/ktlint_changed.py --base HEAD~1 --head HEAD
+          fi
+
+      - name: Run GitHub app and library unit tests
+        shell: bash
+        env:
+          LIBRARY_UNIT_TEST_TASKS: &library_unit_test_tasks >-
+            :actionqueue:testDebugUnitTest :sync:testDebugUnitTest :applock:testDebugUnitTest :communication:test
+            :feeds:testDebugUnitTest :websocket:testDebugUnitTest :banner:testDebugUnitTest :panel:testDebugUnitTest
+            :models:testDebugUnitTest :progressmanager:testDebugUnitTest :safe:testDebugUnitTest :witstudio:testDebugUnitTest
+        run: |
+          kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+          mkdir -p "$kotlin_daemon_dir"
+          read -r -a library_tests <<< "$LIBRARY_UNIT_TEST_TASKS"
+          ./gradlew --parallel --max-workers=8 \
+            "-Djava.io.tmpdir=${TMPDIR:-/tmp}" \
+            "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir" \
+            "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}" \
+            "-Pshaft.test.maxParallelForks=4" \
+            :app:testGithubDebugUnitTest "${library_tests[@]}" --continue
+
+      # Room 会在编译时自动写出当前 schema；如果忘记提交，迁移测试会消费刚生成的
+      # 文件并照样通过，最终却丢失可供未来迁移使用的版本历史。
+      - &verify_room_schemas
+        name: Verify Room schemas are committed
+        run: |
+          changes="$(git status --porcelain --untracked-files=all -- app/schemas actionqueue/schemas sync/schemas)"
+          if [ -n "$changes" ]; then
+            echo "::error::Room schemas changed during compilation; regenerate and commit app/schemas, actionqueue/schemas, and sync/schemas"
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+
+      - name: Upload unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-github-${{ github.run_id }}
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+
+  verify_google_tests:
+    name: Mac | Google Lite unit tests
+    needs: classify_classic_push
+    if: &run_macos_lite_ci >-
+      ${{ !cancelled() && github.repository == 'CeuiLiSA/Pixiv-Shaft'
+        && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        && (needs.classify_classic_push.outputs.skip_ci != 'true'
+          || needs.classify_classic_push.outputs.google_lite_required == 'true') }}
+    runs-on: [self-hosted, macOS, ARM64, pixiv-shaft]
+
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+          fetch-depth: 1
+          clean: ${{ runner.os != 'macOS' }}
+
+      - name: Clean workspace preserving incremental Gradle caches (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          git clean -ffdx -e '/.gradle/' -e '/.kotlin/' -e '/build/' -e '/*/build/' -e '/*/.cxx/'
+          rm -rf */build/reports/tests */build/test-results */build/reports/lint-results*
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run Google Lite unit tests
+        shell: bash
+        run: |
+          gradle_flags=()
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+            mkdir -p "$kotlin_daemon_dir"
+            gradle_flags=(
+              --parallel
+              --max-workers=8
+              "-Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Pshaft.test.maxParallelForks=4"
+            )
+          fi
+          ./gradlew "${gradle_flags[@]}" :app:testGoogleDebugUnitTest --continue
+
+      - name: Upload unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-google-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+
+  verify_lint:
+    name: Mac | Android lint
+    needs: classify_classic_push
+    if: *run_macos_lite_ci
+    runs-on: [self-hosted, macOS, ARM64, pixiv-shaft]
+    env:
+      LINT_GOOGLE_ONLY: ${{ needs.classify_classic_push.outputs.google_lite_required }}
+
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+          fetch-depth: 1
+          clean: ${{ runner.os != 'macOS' }}
+
+      - name: Clean workspace preserving incremental Gradle caches (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          git clean -ffdx -e '/.gradle/' -e '/.kotlin/' -e '/build/' -e '/*/build/' -e '/*/.cxx/'
+          rm -rf */build/reports/tests */build/test-results */build/reports/lint-results*
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      # 复用 PR 结果时补跑 Google Lite。完整检查还会验证 GitHub 和各 Android 库的报告。
+      - name: Run Android lint
+        shell: bash
+        env:
+          ANDROID_LIBRARY_LINT_TASKS: &android_library_lint_tasks >-
+            :actionqueue:lintDebug :sync:lintDebug :applock:lintDebug :feeds:lintDebug :websocket:lintDebug
+            :banner:lintDebug :panel:lintDebug :models:lintDebug :progressmanager:lintDebug
+            :safe:lintDebug :witstudio:lintDebug
+        run: |
+          gradle_flags=()
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+            mkdir -p "$kotlin_daemon_dir"
+            gradle_flags=(
+              --parallel
+              --max-workers=8
+              "-Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
+            )
+          fi
+          lint_tasks=(:app:lintGoogleDebug)
+          if [[ "$LINT_GOOGLE_ONLY" != 'true' ]]; then
+            read -r -a library_lint_tasks <<< "$ANDROID_LIBRARY_LINT_TASKS"
+            lint_tasks=(:app:lintGithubDebug "${lint_tasks[@]}" "${library_lint_tasks[@]}")
+          fi
+          ./gradlew "${gradle_flags[@]}" "${lint_tasks[@]}" --continue
+
+      # progressmanager 历史配置了 abortOnError=false；统一检查 XML，避免该模块的
+      # lint Error 被 Gradle 任务吞掉后让 CI 误报成功。
+      - name: Verify lint reports are error-free
+        shell: bash
+        env:
+          APP_LINT_REPORTS: >-
+            ${{ env.LINT_GOOGLE_ONLY == 'true' && 'app/build/reports/lint-results-googleDebug.xml'
+              || 'app/build/reports/lint-results-githubDebug.xml app/build/reports/lint-results-googleDebug.xml' }}
+          ANDROID_LIBRARY_LINT_TASKS: *android_library_lint_tasks
+        run: &verify_lint_reports |
+          failed=0
+          read -r -a reports <<< "${APP_LINT_REPORTS:-}"
+          if [[ "${LINT_GOOGLE_ONLY:-}" != 'true' ]]; then
+            read -r -a library_lint_tasks <<< "${ANDROID_LIBRARY_LINT_TASKS:-}"
+            for task in "${library_lint_tasks[@]}"; do
+              module="${task#:}"
+              reports+=("${module%%:*}/build/reports/lint-results-debug.xml")
+            done
+          fi
+
+          for report in "${reports[@]}"; do
+            if [ ! -f "$report" ]; then
+              echo "::error file=$report::Expected lint XML report was not generated"
+              failed=1
+            elif grep -Eq 'severity="(Error|Fatal)"' "$report"; then
+              echo "::error file=$report::Android lint reported an error"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - &upload_lint_reports
+        name: Upload lint reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-reports-${{ github.run_id }}
+          path: '**/build/reports/lint-results*'
+          if-no-files-found: ignore
+
+  verify_hosted:
+    name: GitHub | Prepare and ktlint
+    if: github.repository != 'CeuiLiSA/Pixiv-Shaft' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions: &hosted_read_permissions
+      contents: read
+    outputs:
+      task_cache_delta: ${{ steps.task_cache_delta.outputs.exists }}
+      library_checks_required: ${{ steps.library_changes.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+          fetch-depth: 0
+      - name: Check library module changes
+        id: library_changes
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LIBRARY_UNIT_TEST_TASKS: *library_unit_test_tasks
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != 'pull_request' ]]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 比较本次实际受测的合并树，分支基线上的变化不算作 PR 自己的改动。
+          if [[ -n "$PR_HEAD_SHA" && "$(git rev-parse --verify -q HEAD^2)" == "$PR_HEAD_SHA" ]]; then
+            base=HEAD^1
+          else
+            base=$(git merge-base "$PR_BASE_SHA" HEAD)
+          fi
+
+          read -r -a library_tests <<< "$LIBRARY_UNIT_TEST_TASKS"
+          library_paths=()
+          for task in "${library_tests[@]}"; do
+            module="${task#:}"
+            library_paths+=("${module%%:*}/")
+          done
+
+          if git diff --quiet --no-renames "$base" HEAD -- "${library_paths[@]}"; then
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+            echo 'No library module changes in this PR.'
+          else
+            status=$?
+            if [[ "$status" != 1 ]]; then
+              exit "$status"
+            fi
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          fi
+      - &hosted_java
+        uses: actions/setup-java@v4.2.2
+        with:
+          java-version: '17'
+          distribution: 'adopt'
+      - *grant_gradlew
+      - &restore_hosted_cache
+        name: Restore classic Linux Gradle cache
+        uses: ./.github/actions/restore-hosted-gradle-cache
+      - &enable_gradle_task_timings
+        name: Enable Gradle task timings
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/gradle-task-timings
+
+      - name: Record restored Gradle dependencies
+        shell: bash
+        run: |
+          cache_dir="$HOME/.gradle/caches/modules-2"
+          mkdir -p "$cache_dir/files-2.1"
+          cd "$cache_dir"
+          find files-2.1 -type f -print | LC_ALL=C sort > "$RUNNER_TEMP/restored-gradle-dependencies"
+
+      - &record_task_cache
+        name: Record restored Gradle task outputs
+        shell: bash
+        run: |
+          cache_dir="$HOME/.gradle/caches/build-cache-1"
+          mkdir -p "$cache_dir"
+          cd "$cache_dir"
+          find . -maxdepth 1 -regextype posix-extended -type f -regex '\./[0-9a-f]{32}' -printf '%f\n' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/initial-gradle-cache-entries"
+
+      - *check_ktlint
+      # 该任务图先编译 App 的库依赖与 GitHub Debug，单测和 lint 留给后续 runner。
+      - name: Warm library compilation and GitHub Debug
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/gradle-warm.log"
+          if ./gradlew :app:bundleGithubDebugClassesToRuntimeJar 2>&1 | tee "$log"; then
+            exit 0
+          else
+            status=$?
+          fi
+          if ! grep -Fq "could not resolve plugin artifact 'com.google.devtools.ksp:symbol-processing-gradle-plugin:" "$log"; then
+            exit "$status"
+          fi
+          echo 'KSP plugin resolution failed; retrying with refreshed dependency metadata.'
+          ./gradlew :app:bundleGithubDebugClassesToRuntimeJar --refresh-dependencies --info
+      - *verify_room_schemas
+
+      - name: Package resolved Gradle dependencies
+        shell: bash
+        run: |
+          cd "$HOME/.gradle/caches/modules-2"
+          find files-2.1 -type f -print | LC_ALL=C sort > "$RUNNER_TEMP/resolved-gradle-dependencies"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/restored-gradle-dependencies" "$RUNNER_TEMP/resolved-gradle-dependencies" \
+            > "$RUNNER_TEMP/new-gradle-dependencies"
+          # 只传新增构件和预热后的解析元数据，后续 runner 先恢复同一 classic 快照。
+          shopt -s nullglob
+          tar -cf "$RUNNER_TEMP/hosted-gradle-dependencies.tar" \
+            --verbatim-files-from -T "$RUNNER_TEMP/new-gradle-dependencies" \
+            metadata-*/descriptors metadata-*/*.bin
+
+      - name: Upload resolved Gradle dependencies
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-gradle-dependencies
+          path: ${{ runner.temp }}/hosted-gradle-dependencies.tar
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+      - &collect_task_cache
+        name: Collect newly generated Gradle task outputs
+        id: task_cache_delta
+        shell: bash
+        run: |
+          cd "$HOME/.gradle/caches/build-cache-1"
+          find . -maxdepth 1 -regextype posix-extended -type f -regex '\./[0-9a-f]{32}' -printf '%f\n' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/final-gradle-cache-entries"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/initial-gradle-cache-entries" "$RUNNER_TEMP/final-gradle-cache-entries" \
+            > "$RUNNER_TEMP/new-gradle-cache-entries"
+          if [ -s "$RUNNER_TEMP/new-gradle-cache-entries" ]; then
+            delta_dir="$RUNNER_TEMP/hosted-gradle-task-delta"
+            mkdir -p "$delta_dir"
+            xargs -d '\n' -a "$RUNNER_TEMP/new-gradle-cache-entries" cp --reflink=auto -t "$delta_dir" --
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Gradle task outputs from preparation
+        if: steps.task_cache_delta.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-gradle-task-delta
+          path: ${{ runner.temp }}/hosted-gradle-task-delta
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Record the tree tested by PR CI
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          LIBRARY_CHECKS_REQUIRED: ${{ steps.library_changes.outputs.required }}
+        run: |
+          jq -n --argjson pr "$PR_NUMBER" --arg head "$PR_HEAD" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            --argjson library_checks_required "$LIBRARY_CHECKS_REQUIRED" \
+            '{pr: $pr, head: $head, tree: $tree, library_checks_required: $library_checks_required}' \
+            > "$RUNNER_TEMP/ci-tested-tree.json"
+
+      - name: Upload PR CI tree for merge deduplication
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-tested-tree
+          path: ${{ runner.temp }}/ci-tested-tree.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  verify_hosted_unit_tests:
+    name: GitHub | App unit tests (only github)
+    needs: verify_hosted
+    runs-on: ubuntu-24.04
+    permissions: *hosted_read_permissions
+    env: &hosted_prepared_cache
+      HAS_HOSTED_TASK_CACHE: ${{ needs.verify_hosted.outputs.task_cache_delta }}
+    outputs:
+      task_cache_delta: ${{ steps.task_cache_delta.outputs.exists }}
+    steps:
+      - &hosted_checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+      - *hosted_java
+      - *restore_hosted_cache
+      - &download_hosted_dependencies
+        name: Download resolved Gradle dependencies from preparation
+        id: hosted_dependencies
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: &hosted_dependency_delta
+          name: hosted-gradle-dependencies
+          path: ${{ runner.temp }}
+      - &restore_hosted_dependencies
+        name: Restore resolved Gradle dependencies
+        if: runner.os == 'Linux' && steps.hosted_dependencies.outcome == 'success'
+        shell: bash
+        run: |
+          cache_dir="$HOME/.gradle/caches/modules-2"
+          mkdir -p "$cache_dir"
+          tar -xf "$RUNNER_TEMP/hosted-gradle-dependencies.tar" -C "$cache_dir"
+      - &download_hosted_prep
+        name: Download Gradle task outputs from preparation
+        if: runner.os == 'Linux' && env.HAS_HOSTED_TASK_CACHE == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: &hosted_task_delta
+          name: hosted-gradle-task-delta
+          path: ~/.gradle/caches/build-cache-1
+      - *record_task_cache
+      - *grant_gradlew
+      - *enable_gradle_task_timings
+      - name: Run app unit tests (GitHub)
+        shell: bash
+        run: ./gradlew :app:testGithubDebugUnitTest --continue
+      - *verify_room_schemas
+      - *collect_task_cache
+      - name: Upload additional Gradle task outputs from app tests
+        if: steps.task_cache_delta.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-gradle-app-test-delta
+          path: ${{ runner.temp }}/hosted-gradle-task-delta
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - name: Upload app unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-hosted-app-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+
+  verify_hosted_lint:
+    name: GitHub | Android lint (only github)
+    needs: verify_hosted
+    runs-on: ubuntu-24.04
+    permissions: *hosted_read_permissions
+    env: *hosted_prepared_cache
+    steps:
+      - *hosted_checkout
+      - *hosted_java
+      - *restore_hosted_cache
+      - *download_hosted_dependencies
+      - *restore_hosted_dependencies
+      - *download_hosted_prep
+      - *grant_gradlew
+      - *enable_gradle_task_timings
+      - name: Run App Android lint (GitHub)
+        id: github_lint
+        shell: bash
+        run: ./gradlew :app:lintGithubDebug --continue
+
+      - *verify_room_schemas
+      - name: Verify lint reports are error-free
+        if: ${{ !cancelled() && (steps.github_lint.outcome == 'success' || steps.github_lint.outcome == 'failure') }}
+        shell: bash
+        env:
+          APP_LINT_REPORTS: app/build/reports/lint-results-githubDebug.xml
+        run: *verify_lint_reports
+      - *upload_lint_reports
+
+  verify_hosted_libs:
+    name: GitHub | Library unit tests & Android lint (非app模块)
+    needs: verify_hosted
+    if: needs.verify_hosted.outputs.library_checks_required == 'true'
+    runs-on: ubuntu-24.04
+    permissions: *hosted_read_permissions
+    env: *hosted_prepared_cache
+    steps:
+      - *hosted_checkout
+      - *hosted_java
+      - *restore_hosted_cache
+      - *download_hosted_dependencies
+      - *restore_hosted_dependencies
+      - *download_hosted_prep
+      - *grant_gradlew
+      - *enable_gradle_task_timings
+      - name: Run library unit tests and Android lint
+        shell: bash
+        env:
+          LIBRARY_UNIT_TEST_TASKS: *library_unit_test_tasks
+          ANDROID_LIBRARY_LINT_TASKS: *android_library_lint_tasks
+        run: |
+          read -r -a library_tests <<< "$LIBRARY_UNIT_TEST_TASKS"
+          read -r -a library_lint_tasks <<< "$ANDROID_LIBRARY_LINT_TASKS"
+          ./gradlew "${library_tests[@]}" "${library_lint_tasks[@]}" --continue
+      - *verify_room_schemas
+      - name: Verify library lint reports are error-free
+        shell: bash
+        env:
+          ANDROID_LIBRARY_LINT_TASKS: *android_library_lint_tasks
+        run: *verify_lint_reports
+      - name: Upload library unit test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-hosted-libs-${{ github.run_id }}
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+      - name: Upload library lint reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-reports-hosted-libs-${{ github.run_id }}
+          path: '**/build/reports/lint-results*'
+          if-no-files-found: ignore
+
+  build:
+    name: Mac | Build APK
+    needs: [verify_github_tests, verify_google_tests, verify_lint]
+    runs-on: [self-hosted, macOS, ARM64, pixiv-shaft]
+
+    steps: &build_apk_steps
+      - name: Clone repo
+        uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+          fetch-depth: 0
+          clean: ${{ runner.os != 'macOS' }}
+
+      - name: Clean workspace preserving incremental Gradle caches (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          git clean -ffdx -e '/.gradle/' -e '/.kotlin/' -e '/build/' -e '/*/build/' -e '/*/.cxx/'
+          rm -rf */build/reports/tests */build/test-results
 
       - name: Set up JDK 17
+        if: runner.os == 'Linux'
         uses: actions/setup-java@v4.2.2
         with:
           java-version: '17'
           distribution: 'adopt'
 
-      - name: Cache Gradle dependencies
-        uses: actions/cache@v5
-        with:
-          path: &gradle_dependency_paths |
-            ~/.gradle/wrapper/dists
-            ~/.gradle/caches/modules-2/files-2.1
-            ~/.gradle/caches/modules-2/metadata-*/descriptors
-            ~/.gradle/caches/modules-2/metadata-*/*.bin
-          key: ${{ runner.os }}-${{ runner.arch }}-gradle-deps-v2-build-${{ hashFiles('**/libs.versions.toml', '**/*.gradle*', '**/gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-gradle-deps-v2-build-
+      - name: Restore classic Linux Gradle cache
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/restore-hosted-gradle-cache
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+      - *download_hosted_dependencies
+      - *restore_hosted_dependencies
+      - *download_hosted_prep
+      - name: Download additional Gradle task outputs from app tests
+        if: runner.os == 'Linux' && env.HAS_HOSTED_APP_TEST_CACHE == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          cache-disabled: true
-          develocity-injection-enabled: false
-
-      # 任务产物随源码提交演进，GitHub Cache 的同名条目不可更新。
-      - name: Restore Gradle task outputs
-        id: task_cache
-        uses: actions/cache/restore@v5
-        with:
-          path: &gradle_task_cache_path ~/.gradle/caches/build-cache-1
-          key: &gradle_task_cache_key ${{ runner.os }}-${{ runner.arch }}-gradle-tasks-v2-${{ github.sha }}
-          restore-keys: &gradle_task_cache_restore_keys |
-            ${{ runner.os }}-${{ runner.arch }}-gradle-tasks-v2-
+          name: hosted-gradle-app-test-delta
+          path: ~/.gradle/caches/build-cache-1
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+      - *enable_gradle_task_timings
 
       # 签名材料从 Secrets 注入（keystore 与密码已从仓库移除）。
       # keystore 解码到 $RUNNER_TEMP（仓库外）——历史 tag 的提交里还跟踪着
       # keystore.jks，写进仓库根目录会让后面的 git checkout 撞 untracked 冲突。
-      # keystore.properties 从未被任何提交跟踪，放根目录安全。
+      # keystore.properties 从未被任何提交跟踪，放根目录安全，并在 job 结束时清理。
       # fork 的 PR 拿不到 Secrets → 跳过，build.gradle 降级为 debug 默认签名。
       - name: Set up signing material
         env:
@@ -91,7 +674,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.SHAFT_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+            python3 -c 'import base64, os, sys; open(sys.argv[1], "wb").write(base64.b64decode(os.environ["KEYSTORE_B64"]))' "$RUNNER_TEMP/keystore.jks"
             {
               echo "storeFile=$RUNNER_TEMP/keystore.jks"
               echo "storePassword=$KEYSTORE_PASSWORD"
@@ -141,178 +724,39 @@ jobs:
             echo "::error::SHAFT_EVENTS_HMAC secret is empty; the APK would sign with an empty key"
             exit 1
           fi
-          ACTUAL=$(printf '%s' "$SHAFT_EVENTS_HMAC" | sha256sum | awk '{print $1}')
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL=$(printf '%s' "$SHAFT_EVENTS_HMAC" | sha256sum | awk '{print $1}')
+          else
+            ACTUAL=$(printf '%s' "$SHAFT_EVENTS_HMAC" | shasum -a 256 | awk '{print $1}')
+          fi
           if [ "$ACTUAL" != "$EXPECTED_FINGERPRINT" ]; then
             echo "::error::SHAFT_EVENTS_HMAC fingerprint mismatch: got $ACTUAL"
             exit 1
           fi
           echo "SHAFT_EVENTS_HMAC fingerprint OK"
 
-      # 使用独立 JVM 进程的 ktlint-cli 校验本次变更涉及的 Kotlin 代码风格（新增文件全量、修改文件增量行），
-      # 既避免 kotlinter 污染 buildscript classpath，也防止旧文件历史风格债阻塞小改动 PR。
-      - name: Check Kotlin formatting (ktlint)
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            if git rev-parse --verify -q HEAD^2 >/dev/null; then
-              python3 scripts/ktlint_changed.py --base HEAD^1 --head HEAD
-            else
-              python3 scripts/ktlint_changed.py --base "$PR_BASE_SHA" --head HEAD --triple-dot
-            fi
-          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ]; then
-            python3 scripts/ktlint_changed.py --base "$PUSH_BEFORE_SHA" --head HEAD
-          else
-            python3 scripts/ktlint_changed.py --base HEAD~1 --head HEAD
-          fi
-
-      # Robolectric 在单测运行时下载 SDK，默认使用独立的 Maven 本地仓库。
-      - name: Restore Robolectric SDK cache
-        id: robolectric_cache
-        uses: actions/cache/restore@v5
-        with:
-          path: &robolectric_sdk_path ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: ${{ runner.os }}-${{ runner.arch }}-robolectric-sdk-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-robolectric-sdk-v1-
-
-      # 单测跑在打包之前，红了就不出产物。只跑 debug 变体：release 变体的
-      # 测试代码相同，多跑一遍只是白费 R8 前的编译时间。
-      - name: Run unit tests
-        id: unit_tests
-        shell: bash
-        run: |
-          sdk_dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
-          mkdir -p "$sdk_dir"
-          sdk_list() {
-            find "$sdk_dir" -type f -name '*.jar' -size +0c -printf '%P\n' | LC_ALL=C sort
-          }
-          sdks_before=$(sdk_list)
-
-          test_exit=0
-          ./gradlew \
-            :app:testGithubDebugUnitTest \
-            :app:testGoogleDebugUnitTest \
-            :actionqueue:testDebugUnitTest \
-            :applock:testDebugUnitTest \
-            :communication:test \
-            :feeds:testDebugUnitTest \
-            :websocket:testDebugUnitTest \
-            :banner:testDebugUnitTest \
-            :panel:testDebugUnitTest \
-            :models:testDebugUnitTest \
-            :progressmanager:testDebugUnitTest \
-            :safe:testDebugUnitTest \
-            :witstudio:testDebugUnitTest \
-            --continue || test_exit=$?
-
-          if [ "$(sdk_list)" != "$sdks_before" ]; then
-            echo 'robolectric_cache_changed=true' >> "$GITHUB_OUTPUT"
-          fi
-          exit "$test_exit"
-
-      # GitHub 缓存不可覆盖，新增 SDK 时保存新条目，后续运行用前缀复用。
-      # Robolectric 校验后才写入本地仓库，单测失败时也可以保留已下载的 SDK。
-      - name: Save Robolectric SDK cache
-        if: ${{ !cancelled() && steps.unit_tests.outputs.robolectric_cache_changed == 'true' && steps.robolectric_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: *robolectric_sdk_path
-          key: ${{ steps.robolectric_cache.outputs.cache-primary-key }}
-
-      # Room 会在编译时自动写出当前 schema；如果忘记提交，迁移测试会消费刚生成的
-      # 文件并照样通过，最终却丢失可供未来迁移使用的版本历史。
-      - name: Verify Room schemas are committed
-        run: |
-          changes="$(git status --porcelain --untracked-files=all -- app/schemas actionqueue/schemas)"
-          if [ -n "$changes" ]; then
-            echo "::error::Room schemas changed during compilation; regenerate and commit app/schemas and actionqueue/schemas"
-            printf '%s\n' "$changes"
-            exit 1
-          fi
-
-      # app lint 只分析宿主自身；各 Android library（:communication 为纯 JVM 模块无 Android lint）
-      # 以及 github/google 双渠道均需显式列出，才能阻止模块或渠道内新问题绕过门禁。
-      - name: Run Android lint
-        run: >-
-          ./gradlew
-          :app:lintGithubDebug
-          :app:lintGoogleDebug
-          :actionqueue:lintDebug
-          :applock:lintDebug
-          :feeds:lintDebug
-          :websocket:lintDebug
-          :banner:lintDebug
-          :panel:lintDebug
-          :models:lintDebug
-          :progressmanager:lintDebug
-          :safe:lintDebug
-          :witstudio:lintDebug
-          --continue
-
-      # progressmanager 历史配置了 abortOnError=false；统一检查 XML，避免该模块的
-      # lint Error 被 Gradle 任务吞掉后让 CI 误报成功。
-      - name: Verify lint reports are error-free
-        run: |
-          failed=0
-          reports=(
-            app/build/reports/lint-results-githubDebug.xml
-            app/build/reports/lint-results-googleDebug.xml
-            actionqueue/build/reports/lint-results-debug.xml
-            applock/build/reports/lint-results-debug.xml
-            feeds/build/reports/lint-results-debug.xml
-            websocket/build/reports/lint-results-debug.xml
-            banner/build/reports/lint-results-debug.xml
-            panel/build/reports/lint-results-debug.xml
-            models/build/reports/lint-results-debug.xml
-            progressmanager/build/reports/lint-results-debug.xml
-            safe/build/reports/lint-results-debug.xml
-            witstudio/build/reports/lint-results-debug.xml
-          )
-
-          for report in "${reports[@]}"; do
-            if [ ! -f "$report" ]; then
-              echo "::error file=$report::Expected lint XML report was not generated"
-              failed=1
-            elif grep -Eq 'severity="(Error|Fatal)"' "$report"; then
-              echo "::error file=$report::Android lint reported an error"
-              failed=1
-            fi
-          done
-          exit "$failed"
-
-      # 签名打包会注入生产 HMAC 密钥，供 PR 读取的任务缓存只在此之前保存。
-      - name: Save Gradle task outputs
-        if: steps.task_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: *gradle_task_cache_path
-          key: *gradle_task_cache_key
-
-      - name: Upload lint reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lint-reports-${{ github.run_id }}
-          path: '**/build/reports/lint-results*'
-          if-no-files-found: ignore
-
-      - name: Upload unit test reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-reports-${{ github.run_id }}
-          path: |
-            **/build/reports/tests/
-            **/build/test-results/
-          if-no-files-found: ignore
-
       - name: Build debug apks
         if: github.ref_type == 'branch'
+        shell: bash
         env:
           SHAFT_EVENTS_HMAC: ${{ secrets.SHAFT_EVENTS_HMAC }}
-        run: ./gradlew assembleGithubDebug assembleGoogleDebug
+        run: |
+          gradle_flags=()
+          apk_tasks=(:app:assembleGithubDebug)
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            apk_tasks+=(:app:assembleGoogleDebug)
+            kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+            mkdir -p "$kotlin_daemon_dir"
+            gradle_flags=(
+              --parallel
+              --max-workers=8
+              "-Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
+            )
+          fi
+          rm -rf app/build/outputs/apk
+          ./gradlew "${gradle_flags[@]}" "${apk_tasks[@]}"
 
       - name: Upload debug artifact
         if: github.ref_type == 'branch'
@@ -326,9 +770,9 @@ jobs:
         run: |
           set -x
           version_tag=${GITHUB_REF/refs\/tags\//}
-          version_tag_short=`echo $version_tag | awk 'NR==1,/v/{sub(/v/, "");print}'`
-          echo "VERSION_TAG=$version_tag" >> $GITHUB_ENV
-          echo "VERSION_TAG_SHORT=$version_tag_short" >> $GITHUB_ENV
+          version_tag_short=$(echo "$version_tag" | awk 'NR==1,/v/{sub(/v/, "");print}')
+          echo "VERSION_TAG=$version_tag" >> "$GITHUB_ENV"
+          echo "VERSION_TAG_SHORT=$version_tag_short" >> "$GITHUB_ENV"
 
       - name: Extract tag message before checkout
         if: startsWith(github.ref, 'refs/tags/') && github.repository == env.ORIGINAL_PROJECT
@@ -337,13 +781,11 @@ jobs:
           if [ -z "$TAG_MESSAGE" ]; then
             TAG_MESSAGE="Release $VERSION_TAG"
           fi
-          # Persist to file since env vars lose multiline
-          echo "$TAG_MESSAGE" > /tmp/tag_message.txt
+          echo "$TAG_MESSAGE" > "$RUNNER_TEMP/tag_message.txt"
 
       - name: Detect and checkout correct branch
         if: startsWith(github.ref, 'refs/tags/') && github.repository == env.ORIGINAL_PROJECT
         run: |
-          # Auto-detect which branch this tagged commit belongs to
           TAG_COMMIT=$(git rev-parse HEAD)
           CLASSIC_CONTAINS=$(git merge-base --is-ancestor "$TAG_COMMIT" origin/classic && echo yes || echo no)
           MASTER_CONTAINS=$(git merge-base --is-ancestor "$TAG_COMMIT" origin/master && echo yes || echo no)
@@ -353,7 +795,6 @@ jobs:
           elif [ "$MASTER_CONTAINS" = "yes" ] && [ "$CLASSIC_CONTAINS" = "no" ]; then
             TAG_BRANCH=master
           elif [ "$CLASSIC_CONTAINS" = "yes" ] && [ "$MASTER_CONTAINS" = "yes" ]; then
-            # Commit exists on both branches, pick the one whose tip is closer
             CLASSIC_DIST=$(git rev-list --count "$TAG_COMMIT"..origin/classic)
             MASTER_DIST=$(git rev-list --count "$TAG_COMMIT"..origin/master)
             if [ "$CLASSIC_DIST" -le "$MASTER_DIST" ]; then
@@ -365,7 +806,7 @@ jobs:
             TAG_BRANCH=master
           fi
 
-          echo "TAG_BRANCH=$TAG_BRANCH" >> $GITHUB_ENV
+          echo "TAG_BRANCH=$TAG_BRANCH" >> "$GITHUB_ENV"
           echo "Detected branch: $TAG_BRANCH"
           # Branch detection only selects the APK name; always build the tagged revision.
           git checkout --detach "$TAG_COMMIT"
@@ -373,9 +814,24 @@ jobs:
 
       - name: Build release apk
         if: startsWith(github.ref, 'refs/tags/') && github.repository == env.ORIGINAL_PROJECT
+        shell: bash
         env:
           SHAFT_EVENTS_HMAC: ${{ secrets.SHAFT_EVENTS_HMAC }}
-        run: ./gradlew assembleGithubRelease --stacktrace
+        run: |
+          gradle_flags=()
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+            mkdir -p "$kotlin_daemon_dir"
+            gradle_flags=(
+              --parallel
+              --max-workers=8
+              "-Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
+            )
+          fi
+          rm -rf app/build/outputs/apk
+          ./gradlew "${gradle_flags[@]}" assembleGithubRelease --stacktrace
 
       - name: Deal with release apk
         if: startsWith(github.ref, 'refs/tags/') && github.repository == env.ORIGINAL_PROJECT
@@ -387,18 +843,21 @@ jobs:
             APK_NAME="PixShaft_${VERSION_TAG_SHORT}.apk"
           fi
           cp app-release.apk "$APK_NAME"
-          echo "APK_NAME=$APK_NAME" >> $GITHUB_ENV
-          sha1=`sha1sum app-release.apk | awk '{ print toupper($1) }'`
-          sha256=`sha256sum app-release.apk | awk '{ print toupper($1) }'`
-          echo "APK_SHA1=$sha1" >> $GITHUB_ENV
-          echo "APK_SHA256=$sha256" >> $GITHUB_ENV
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          if command -v sha1sum >/dev/null 2>&1; then
+            sha1=$(sha1sum app-release.apk | awk '{ print toupper($1) }')
+            sha256=$(sha256sum app-release.apk | awk '{ print toupper($1) }')
+          else
+            sha1=$(shasum -a 1 app-release.apk | awk '{ print toupper($1) }')
+            sha256=$(shasum -a 256 app-release.apk | awk '{ print toupper($1) }')
+          fi
+          echo "APK_SHA1=$sha1" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$sha256" >> "$GITHUB_ENV"
 
       - name: Prepare release notes
         if: startsWith(github.ref, 'refs/tags/') && github.repository == env.ORIGINAL_PROJECT
         run: |
-          TAG_MESSAGE=$(cat /tmp/tag_message.txt)
-
-          # Write release notes with SHA checksums
+          TAG_MESSAGE=$(cat "$RUNNER_TEMP/tag_message.txt")
           {
             echo "$TAG_MESSAGE"
             echo ""
@@ -424,25 +883,55 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  instrumentation:
-    name: Critical androidTest (API 35)
+      - name: Clean up signing material and release files
+        if: always()
+        run: |
+          rm -f keystore.properties "$RUNNER_TEMP/keystore.jks" "$RUNNER_TEMP/tag_message.txt" app-release.apk release_notes.md PixShaft_*.apk
+
+  build_hosted:
+    name: GitHub | Build APK
+    needs: &hosted_verified [verify_hosted, verify_hosted_unit_tests, verify_hosted_lint, verify_hosted_libs]
+    if: &hosted_checks_passed >-
+      ${{ !cancelled() && needs.verify_hosted.result == 'success'
+        && needs.verify_hosted_unit_tests.result == 'success'
+        && needs.verify_hosted_lint.result == 'success'
+        && (needs.verify_hosted_libs.result == 'success'
+          || (needs.verify_hosted_libs.result == 'skipped' && needs.verify_hosted.outputs.library_checks_required == 'false')) }}
     runs-on: ubuntu-24.04
-    needs: build
+    env:
+      HAS_HOSTED_TASK_CACHE: ${{ needs.verify_hosted.outputs.task_cache_delta }}
+      HAS_HOSTED_APP_TEST_CACHE: ${{ needs.verify_hosted_unit_tests.outputs.task_cache_delta }}
+    steps: *build_apk_steps
+
+  # 托管 APK 和模拟器回归都等三个验证 job 通过，再各自启动。
+  instrumentation:
+    name: GitHub | Critical androidTest (API 35)
+    needs: *hosted_verified
+    if: *hosted_checks_passed
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    permissions:
+    permissions: &instrumentation_permissions
       contents: read
       pull-requests: read
     env:
-      DEBUG_TEST_CLASS: ceui.lisa.database.AppDatabaseMigrationTest
-      RELEASE_TEST_CLASSES: ceui.lisa.model.AppApiGsonR8InstrumentedTest,ceui.pixiv.shaftapi.ShaftHmacInstrumentedTest,ceui.pixiv.ui.search.SearchRiskPolicyInstrumentedTest
+      HAS_HOSTED_TASK_CACHE: ${{ needs.verify_hosted.outputs.task_cache_delta }}
+      DEBUG_TEST_CLASS: &debug_test_class ceui.lisa.database.AppDatabaseMigrationTest
+      RELEASE_TEST_CLASSES: &release_test_classes ceui.lisa.model.AppApiGsonR8InstrumentedTest,ceui.pixiv.shaftapi.ShaftHmacInstrumentedTest,ceui.pixiv.ui.search.SearchRiskPolicyInstrumentedTest
 
-    steps:
+    steps: &instrumentation_steps
       - name: Clone repo
         uses: actions/checkout@v4
         with:
           submodules: 'true'
           # PR 默认检出合并提交，保留第二个 parent 才能读取 PR head 的提交消息。
           fetch-depth: 2
+          clean: ${{ runner.os != 'macOS' }}
+
+      - name: Clean workspace preserving incremental Gradle caches (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          git clean -ffdx -e '/.gradle/' -e '/.kotlin/' -e '/build/' -e '/*/build/' -e '/*/.cxx/'
+          rm -rf */build/reports/androidTests */build/outputs/androidTest-results
 
       - name: Check critical paths
         if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
@@ -503,53 +992,58 @@ jobs:
           echo "Skipped Critical androidTest: no database, schema, r8, native or build changes detected."
 
       - name: Set up JDK 17
-        if: steps.check_run.outputs.should_run == 'true'
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
         uses: actions/setup-java@v4.2.2
         with:
           java-version: '17'
           distribution: 'adopt'
 
-      - name: Cache instrumented test dependencies
-        if: steps.check_run.outputs.should_run == 'true'
-        uses: actions/cache@v5
-        with:
-          path: *gradle_dependency_paths
-          key: ${{ runner.os }}-${{ runner.arch }}-gradle-deps-v2-instrumentation-${{ hashFiles('**/libs.versions.toml', '**/*.gradle*', '**/gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-gradle-deps-v2-instrumentation-
-            ${{ runner.os }}-${{ runner.arch }}-gradle-deps-v2-build-
+      - name: Restore classic Linux Gradle cache
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
+        uses: ./.github/actions/restore-hosted-gradle-cache
 
-      - name: Restore Gradle task outputs
-        if: steps.check_run.outputs.should_run == 'true'
+      - name: Download resolved Gradle dependencies from preparation
+        id: hosted_dependencies
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: *hosted_dependency_delta
+
+      - *restore_hosted_dependencies
+      - name: Download Gradle task outputs from preparation
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux' && env.HAS_HOSTED_TASK_CACHE == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: *hosted_task_delta
+
+      - name: Identify the Linux Release cache
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
+        id: release_tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Linux Release task outputs
+        if: steps.release_tree.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
-          path: *gradle_task_cache_path
-          key: *gradle_task_cache_key
-          restore-keys: *gradle_task_cache_restore_keys
+          path: ${{ runner.temp }}/hosted-release-gradle-cache
+          key: Linux-X64-gradle-classic-release-v1-${{ steps.release_tree.outputs.tree }}
+          restore-keys: Linux-X64-gradle-classic-release-v1-
 
-      - name: Set up Gradle
-        if: steps.check_run.outputs.should_run == 'true'
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          cache-disabled: true
-          develocity-injection-enabled: false
+      - name: Apply Linux Release task outputs
+        if: steps.release_tree.outcome == 'success'
+        run: python3 scripts/hosted_release_cache.py restore
 
       - name: Grant execute permission for gradlew
         if: steps.check_run.outputs.should_run == 'true'
         run: chmod +x gradlew
 
-      - name: Prebuild androidTest and app APKs
-        if: steps.check_run.outputs.should_run == 'true'
-        env:
-          SHAFT_EVENTS_HMAC: ci-instrumentation-only-not-a-secret
-        run: |
-          ./gradlew :app:assembleGithubDebug :app:assembleGithubDebugAndroidTest :actionqueue:assembleDebugAndroidTest \
-            -Pandroid.testInstrumentationRunnerArguments.class="$DEBUG_TEST_CLASS" -PSHAFT_TEST_ABI=x86_64 --stacktrace
-          ./gradlew :app:assembleGithubRelease :app:assembleGithubReleaseAndroidTest \
-            -Pandroid.testInstrumentationRunnerArguments.class="$RELEASE_TEST_CLASSES" -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=x86_64 --stacktrace
+      - name: Enable Gradle task timings
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
+        uses: ./.github/actions/gradle-task-timings
 
-      - name: Enable KVM
-        if: steps.check_run.outputs.should_run == 'true'
+      - name: Enable KVM (Linux)
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -557,9 +1051,11 @@ jobs:
 
       # MigrationTestHelper 必须对未混淆的目标 APK 跑，避免测试夹具跨 APK 调用被 R8
       # 重命名的 Kotlin stdlib；真正依赖混淆结果的契约测试则单独对 Release 跑。
-      # x86_64 只对本次测试构建生效，正式 APK 仍保持 arm64-v8a。
-      - name: Run critical instrumented tests
-        if: steps.check_run.outputs.should_run == 'true'
+      # Linux 官方 runner 使用 x86_64 模拟器；Mac Studio 自托管 runner 原生跑 arm64-v8a（与正式 APK 同 ABI）。
+      # 由 connectedAndroidTest 构建并安装 APK，省去独立预构建造成的二次 Release R8 和打包。
+      - name: Run critical instrumented tests (Linux)
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'
+        id: linux_instrumentation
         uses: reactivecircus/android-emulator-runner@v2
         env:
           # 一次性测试键，仅用于证明 native signer 能加载；不是生产凭证。
@@ -569,11 +1065,49 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_7_pro
-          # 保留 AGP 连接测试的打包依赖，让 Gradle 复用预构建产物并提供 APK 输出路径。
           script: |
             ./gradlew :app:connectedGithubDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$DEBUG_TEST_CLASS" -PSHAFT_TEST_ABI=x86_64 --stacktrace
             ./gradlew :actionqueue:connectedDebugAndroidTest --stacktrace
-            ./gradlew :app:connectedGithubReleaseAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$RELEASE_TEST_CLASSES" -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=x86_64 --stacktrace
+            python3 scripts/hosted_release_cache.py record
+            ./gradlew :app:connectedGithubReleaseAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$RELEASE_TEST_CLASSES" -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=x86_64 -Pshaft.ci.releaseCache=true --stacktrace
+
+      - name: Record new Release task keys
+        if: >-
+          steps.linux_instrumentation.outcome == 'success' && github.event_name == 'pull_request'
+          && github.repository == env.ORIGINAL_PROJECT && github.base_ref == 'classic'
+        id: release_delta
+        run: python3 scripts/hosted_release_cache.py report
+
+      - name: Upload Release task cache manifest
+        if: steps.release_delta.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-release-task-keys-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-task-keys.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Run critical instrumented tests (Mac Studio arm64-v8a)
+        if: steps.check_run.outputs.should_run == 'true' && runner.os == 'macOS'
+        shell: bash
+        env:
+          SHAFT_EVENTS_HMAC: ci-instrumentation-only-not-a-secret
+        run: |
+          kotlin_daemon_dir="${TMPDIR:-/tmp}/kotlin-daemon"
+          mkdir -p "$kotlin_daemon_dir"
+          export KOTLIN_DAEMON_DIR="$kotlin_daemon_dir"
+          /Users/neojenkins/team/nanami/CI/scripts/run-emulator-tests.sh bash -e -c '
+            gradle_flags=(
+              --parallel
+              --max-workers=8
+              "-Djava.io.tmpdir=${TMPDIR:-/tmp}"
+              "-Dkotlin.daemon.custom.run.files.path.for.tests=$KOTLIN_DAEMON_DIR"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
+            )
+            ./gradlew "${gradle_flags[@]}" :app:connectedGithubDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$DEBUG_TEST_CLASS" -PSHAFT_TEST_ABI=arm64-v8a --stacktrace
+            ./gradlew "${gradle_flags[@]}" :actionqueue:connectedDebugAndroidTest --stacktrace
+            ./gradlew "${gradle_flags[@]}" :app:connectedGithubReleaseAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$RELEASE_TEST_CLASSES" -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=arm64-v8a --stacktrace
+          '
 
       - name: Upload instrumented test reports
         if: failure() && steps.check_run.outputs.should_run == 'true'
@@ -584,3 +1118,16 @@ jobs:
             **/build/reports/androidTests/
             **/build/outputs/androidTest-results/
           if-no-files-found: ignore
+
+  # 专用 Mac Studio 模拟器仍从工作流开始时并行运行。
+  instrumentation_macos:
+    name: Mac | Critical androidTest (API 35)
+    needs: classify_classic_push
+    if: *run_macos_ci
+    runs-on: [self-hosted, macOS, ARM64, pixiv-shaft-emu, android-arm64]
+    timeout-minutes: 45
+    permissions: *instrumentation_permissions
+    env:
+      DEBUG_TEST_CLASS: *debug_test_class
+      RELEASE_TEST_CLASSES: *release_test_classes
+    steps: *instrumentation_steps

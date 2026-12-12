@@ -1,5 +1,6 @@
 package ceui.pixiv.shaftapi
 
+import ceui.loxia.Novel
 import ceui.loxia.Tag
 import ceui.loxia.User
 import ceui.pixiv.api.model.AccountResponse
@@ -8,6 +9,7 @@ import ceui.pixiv.safe.auth.SessionProvider
 import com.google.gson.JsonElement
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
+import retrofit2.Call
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -42,6 +44,20 @@ interface PixshaftApi {
         @Query("uid") uid: Long?,
         @Header("X-Shaft-Flavor") flavor: String,
     ): AppConfigResponse
+
+    /**
+     * 付费榜单票据（服务端 `src/rank-ticket.js`）：pixshaft-api 用 Ed25519 签发的短期凭证，客户端附在
+     * 受保护榜单请求的 `X-Shaft-Entitlement` 头上，pixshaft-api 与 shaft-api-v2 离线验签。
+     *
+     * **只**认 Auth V2 Bearer（见 [ceui.pixiv.safe.auth.AuthRoutes]），不签 X-Shaft-Sign：那把 HMAC 密钥
+     * 打在 APK 里，谁都能替任何 uid 说话。经 `@Tag account` 绑定到发起时的 uid，防止取票期间切号串号。
+     *
+     * 返回同步 [Call] 而不是 suspend：由 [RankTicketProvider] 在 OkHttp 拦截器线程里单飞阻塞调用。
+     */
+    @GET("v1/entitlement/rank-ticket")
+    fun rankTicket(
+        @retrofit2.http.Tag account: SessionProvider,
+    ): Call<RankTicketResponse>
 
     /**
      * 应用内推送的已读回执（服务端 `src/inapp-push.js`）。
@@ -107,13 +123,53 @@ interface PixshaftApi {
     suspend fun corpusTags(
         @Query("limit") limit: Int,
         @Query("min_works") minWorks: Int? = null,
+        @Query("r18") r18: Int = 0,
     ): CorpusTagList
 
     @GET("v1/discover/tag-rank")
     suspend fun tagRank(
         @Query("r18") r18: Int,
         @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int = 30,
     ): TagRankPage
+
+    @GET("v1/discover/consistent-artists")
+    suspend fun consistentArtists(
+        @Query("kind") kind: String = "illust",
+        @Query("sort") sort: String = "p50",
+        @Query("r18") r18: Int = 0,
+        @Query("ai") ai: String? = null,
+        @Query("min_works") minWorks: Int = 20,
+        @Query("limit") limit: Int = 30,
+        @Query("cursor") cursor: String? = null,
+    ): ConsistentArtistsPage
+
+    @GET("v1/discover/conversion-works")
+    suspend fun conversionWorks(
+        @Query("scope") scope: String = "all",
+        @Query("r18") r18: Int = 0,
+        @Query("ai") ai: String? = null,
+        @Query("limit") limit: Int = 30,
+        @Query("cursor") cursor: String? = null,
+    ): ConversionWorksPage
+
+    @GET("v1/discover/single-works")
+    suspend fun singleWorks(
+        @Query("scope") scope: String = "all",
+        @Query("r18") r18: Int = 0,
+        @Query("ai") ai: String? = null,
+        @Query("limit") limit: Int = 30,
+        @Query("cursor") cursor: String? = null,
+    ): PageWorksPage
+
+    @GET("v1/discover/gallery-works")
+    suspend fun galleryWorks(
+        @Query("tier") tier: String = "8p",
+        @Query("r18") r18: Int = 0,
+        @Query("ai") ai: String? = null,
+        @Query("limit") limit: Int = 30,
+        @Query("cursor") cursor: String? = null,
+    ): PageWorksPage
 
     @GET("v1/corpus/topic-authors")
     suspend fun corpusTopicAuthors(
@@ -559,14 +615,133 @@ data class LoginInviteMeResponse(
  * 一页作品库。游标分页：库是六位数条目且每天在长，offset 翻到深处要先走完前面所有条目，
  * 游标则是「上一页最后一条的位置」，第 200 页和第 1 页一样快。
  */
-/** 标签目录一页。服务端只回有预览图的标签，所以不会出现点进去空空如也的货架。 */
+/**
+ * 标签目录一页。服务端只回有预览图的标签，所以不会出现点进去空空如也的货架。
+ *
+ * [preview] = true：未持有有效榜单票据，服务端只回了预览条数（见 [RankTicketResponse]）。
+ */
 data class CorpusTagList(
     val tags: List<CorpusTag> = emptyList(),
+    val preview: Boolean? = null,
 )
 
+/** [preview] = true：未持有有效榜单票据，服务端截断成预览页并把 [next_cursor] 置 null。 */
 data class TagRankPage(
     val tags: List<CorpusTag> = emptyList(),
     val next_cursor: String? = null,
+    val preview: Boolean? = null,
+)
+
+/**
+ * 「无废片 / 中位数实力画师榜」（`GET /v1/discover/consistent-artists`）。
+ * [preview] = true 时未持 MAX 票据，服务端只回前 15 条并把 [next_cursor] 置 null。
+ */
+data class ConsistentArtistsPage(
+    val kind: String = "illust",
+    val sort: String = "p50",
+    val r18: Int = 0,
+    val ai: String? = null,
+    val min_works: Int = 20,
+    val total: Int = 0,
+    val limit: Int = 0,
+    val built_at: Long = 0L,
+    val next_cursor: String? = null,
+    val preview: Boolean? = null,
+    val user_previews: List<ConsistentArtistPreview> = emptyList(),
+)
+
+data class ConsistentArtistPreview(
+    val user: User? = null,
+    val illusts: List<Illust> = emptyList(),
+    val novels: List<Novel> = emptyList(),
+    val is_muted: Boolean = false,
+    val stats: ConsistentArtistStats? = null,
+    val badge_text: String? = null,
+)
+
+data class ConsistentArtistStats(
+    val work_count: Int = 0,
+    val p50_bookmarks: Int = 0,
+    val p25_bookmarks: Int = 0,
+    val avg_bookmarks: Int = 0,
+    val total_bookmarks: Long = 0L,
+    val hit_threshold: Int = 0,
+    val hit_count: Int = 0,
+    val hit_rate: Double = 0.0,
+    val consistency_score: Double = 0.0,
+)
+
+/**
+ * 「一眼沦陷榜」（`GET /v1/discover/conversion-works`）。
+ * [preview] = true 时未持 MAX 票据，服务端只回前 20 条并把 [next_cursor] 置 null。
+ */
+data class ConversionWorksPage(
+    val scope: String = "all",
+    val r18: Int = 0,
+    val ai: String? = null,
+    val total: Int = 0,
+    val limit: Int = 0,
+    val built_at: Long = 0L,
+    val window_start: Long = 0L,
+    val prior_ratio: Double = 0.0,
+    val next_cursor: String? = null,
+    val preview: Boolean? = null,
+    val items: List<ConversionWorkItem> = emptyList(),
+)
+
+data class ConversionWorkItem(
+    val target_id: Long = 0L,
+    val position: Int = 0,
+    val score: Double = 0.0,
+    val conversion_index: Double = 0.0,
+    val viewers: Int = 0,
+    val views: Int = 0,
+    val net_bookmarks: Int = 0,
+    val repeat_views: Double = 0.0,
+    val pixiv_bookmarks: Int = 0,
+    val pixiv_views: Int = 0,
+    val pixiv_bookmark_rate: Double = 0.0,
+    val badge_text: String? = null,
+    val bean: Illust? = null,
+)
+
+/**
+ * 「精品单图完稿榜」（`/v1/discover/single-works`）与「神仙图集榜」（`/v1/discover/gallery-works`）。
+ * [preview] = true 时未持 MAX 票据，服务端只回前 20 条并把 [next_cursor] 置 null。
+ */
+data class PageWorksPage(
+    val scope: String? = null,
+    val tier: String? = null,
+    val r18: Int = 0,
+    val ai: String? = null,
+    val total: Int = 0,
+    val limit: Int = 0,
+    val built_at: Long = 0L,
+    val next_cursor: String? = null,
+    val preview: Boolean? = null,
+    val items: List<PageWorkItem> = emptyList(),
+)
+
+data class PageWorkItem(
+    val target_id: Long = 0L,
+    val position: Int = 0,
+    val page_count: Int = 1,
+    val pixiv_bookmarks: Int = 0,
+    val work_type: String = "illust",
+    val badge_text: String? = null,
+    val bean: Illust? = null,
+)
+
+/**
+ * `GET /v1/entitlement/rank-ticket`。[tier] 是服务端认的 owned 档位（free / pro / max）；
+ * FREE 时 [ticket] 与 [expiresAt] 为 null。[expiresAt] 是服务端 epoch 毫秒，[ttlSec] 是
+ * 服务端算好的剩余秒数（免受客户端墙钟偏差影响）。
+ */
+data class RankTicketResponse(
+    val ticket: String? = null,
+    val tier: String = PLAN_FREE,
+    val expiresAt: Long? = null,
+    val ttlSec: Long? = null,
 )
 
 data class CorpusTag(
@@ -579,6 +754,7 @@ data class CorpusWorkPage(
     val illusts: List<Illust> = emptyList(),
     val limit: Int = 0,
     val next_cursor: String? = null,
+    val preview: Boolean? = null,
 )
 
 data class CorpusTopicAuthors(
@@ -1294,7 +1470,10 @@ sealed class Nana7miCheckoutResult {
 
     /** 服务端还没配好爱发电（503），或者这一档暂时不卖。 */
     data object Unavailable : Nana7miCheckoutResult()
-    data class Failure(val cause: Exception? = null) : Nana7miCheckoutResult()
+    data class Failure(
+        val cause: Exception? = null,
+        val httpCode: Int? = null,
+    ) : Nana7miCheckoutResult()
 }
 
 /**
@@ -1316,7 +1495,7 @@ suspend fun PixshaftApi.requestAfdianCheckout(
     return try {
         val response = afdianCheckout(Nana7miCheckoutReq(uid, plan, months, client))
         if (response.code() == 503) return Nana7miCheckoutResult.Unavailable
-        if (!response.isSuccessful) return Nana7miCheckoutResult.Failure()
+        if (!response.isSuccessful) return Nana7miCheckoutResult.Failure(httpCode = response.code())
         val url = response.body()?.url
         if (url.isNullOrBlank()) Nana7miCheckoutResult.Failure()
         else Nana7miCheckoutResult.Success(url)

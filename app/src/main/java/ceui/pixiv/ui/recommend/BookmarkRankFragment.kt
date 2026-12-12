@@ -7,6 +7,7 @@ import androidx.viewbinding.ViewBinding
 import ceui.lisa.R
 import ceui.lisa.network.ShaftApiV2
 import ceui.lisa.network.ShaftApiV2Client
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.feeds.FeedItem
 import ceui.pixiv.feeds.FeedPage
@@ -112,6 +113,8 @@ class BookmarkRankIllustFeedFragment : IllustFeedFragment() {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val gateRoute: TemplateRoute? by lazy(LazyThreadSafetyMode.NONE) {
         arguments?.getString(ARG_GATE_ROUTE)?.let { name ->
             runCatching { TemplateRoute.valueOf(name) }.getOrNull()
@@ -144,17 +147,17 @@ class BookmarkRankIllustFeedFragment : IllustFeedFragment() {
         super.canLoadMore(state) && !isRankPreviewGated(gateRoute, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(gateRoute, entitlements, visibleItems, state)
+        applyRankPreviewGate(gateRoute, entitlements, analytics, visibleItems, state)
 
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> =
-        super.onCreateRenderers() + rankUpgradeFooterRenderer {
+        super.onCreateRenderers() + rankUpgradeFooterRenderer(analytics, entitlements) {
             showRankUpgradeSheet(it.route, previewCount = it.previewCount)
         }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         if (gateRoute != null) {
-            observeRankEntitlement(entitlements) { rerenderFeedState() }
+            observeRankEntitlement(entitlements, gateRoute, analytics) { rerenderFeedState() }
         }
     }
 
@@ -203,6 +206,8 @@ class BookmarkRankNovelFeedFragment : NovelFeedFragment() {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val gateRoute: TemplateRoute? by lazy(LazyThreadSafetyMode.NONE) {
         arguments?.getString(ARG_GATE_ROUTE)?.let { name ->
             runCatching { TemplateRoute.valueOf(name) }.getOrNull()
@@ -227,17 +232,17 @@ class BookmarkRankNovelFeedFragment : NovelFeedFragment() {
         super.canLoadMore(state) && !isRankPreviewGated(gateRoute, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(gateRoute, entitlements, visibleItems, state)
+        applyRankPreviewGate(gateRoute, entitlements, analytics, visibleItems, state)
 
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> =
-        super.onCreateRenderers() + rankUpgradeFooterRenderer {
+        super.onCreateRenderers() + rankUpgradeFooterRenderer(analytics, entitlements) {
             showRankUpgradeSheet(it.route, previewCount = it.previewCount)
         }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         if (gateRoute != null) {
-            observeRankEntitlement(entitlements) { rerenderFeedState() }
+            observeRankEntitlement(entitlements, gateRoute, analytics) { rerenderFeedState() }
         }
     }
 
@@ -291,7 +296,8 @@ class BookmarkRankFeedSource(
 ) : FeedSource<String> {
 
     override suspend fun load(cursor: String?): FeedPage<String> {
-        val resp: ShaftApiV2.MostBookmarkedResponse = if (cursor == null) {
+        val resumed = RankPreviewPaging.isResume(cursor)
+        val resp: ShaftApiV2.MostBookmarkedResponse = if (cursor == null || resumed) {
             ShaftApiV2Client.service.mostBookmarked(
                 type = type, limit = limitN, ai = ai, year = year, tag = tag, restrict = restrict,
                 month = month, length = length?.takeIf { type == RankType.NOVEL })
@@ -312,6 +318,10 @@ class BookmarkRankFeedSource(
                 it.toRankFeedItem(type, it.bookmark_count.toFloat(), skipAi, "BookmarkRank")
             }
         }
-        return FeedPage(items.withMirroredBookmarks(), resp.next_url?.takeIf { it.isNotEmpty() })
+        return FeedPage(
+            items.withMirroredBookmarks(),
+            RankPreviewPaging.nextCursor(
+                resp.next_url, resp.preview, resp.items.size, DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT, resumed),
+        )
     }
 }

@@ -63,6 +63,7 @@ object SettingsCatalog {
     val entries: List<Entry> = buildList {
         // 账号
         add(Entry(ACCOUNT, "user_manage", R.string.account_manage, keywords = "多账号 切换账号 添加账号 账户 switch account"))
+        add(Entry(ACCOUNT, "qr_login_other_device", R.string.qr_login_settings_entry, R.string.qr_login_settings_desc, keywords = "扫码登录 扫一扫 二维码 pin 码 跨端 登录其他设备 ios ipad scan qr login pin code"))
         if (!ceui.lisa.BuildConfig.IS_LITE) {
             add(Entry(ACCOUNT, "edit_account", R.string.string_91, keywords = "邮箱 密码 pixiv id 绑定 email password"))
             add(Entry(ACCOUNT, "account_backup", R.string.email_backup_settings_entry, keywords = "备份账号 恢复 邮箱 email backup"))
@@ -226,6 +227,7 @@ object SettingsCatalog {
         add(Entry(AI, "ai_translate_rela", R.string.ai_translate_settings_title, R.string.ai_translate_settings_entry_desc, keywords = "翻译 自定义 接口 openai gpt deepseek sakura ollama llm api 评论翻译 漫画翻译 translate"))
 
         // 备份与缓存
+        add(Entry(DATA, "cloud_sync_rela", R.string.cloud_sync_title, R.string.cloud_sync_entry_desc, keywords = "跨端 云同步 同步 ios iphone ipad 屏蔽 同义词 置顶 稍后再看 阅读进度 书签 划线 偏好 cloud sync v2"))
         add(Entry(DATA, "device_transfer_rela", R.string.transfer_title, R.string.transfer_settings_summary, keywords = "换机 搬家 手机 迁移 局域网 扫码 wifi transfer migrate"))
         add(Entry(DATA, "backup_rela", R.string.string_420, keywords = "备份 导出 设置 json backup"))
         add(Entry(DATA, "restore_rela", R.string.string_421, keywords = "还原 恢复 导入 restore"))

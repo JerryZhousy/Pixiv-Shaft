@@ -1,6 +1,7 @@
 package ceui.pixiv.ui.recommend
 
 import androidx.annotation.StringRes
+import ceui.lisa.BuildConfig
 import ceui.lisa.R
 import ceui.pixiv.feeds.FeedItem
 import ceui.pixiv.ui.navigation.TemplateRoute
@@ -10,9 +11,10 @@ import ceui.pixiv.ui.usage.MembershipTier
  * 发现页自建榜单的档位规则单一真源。
  *
  * 三档划分原则：
- * - **FREE**：全站收藏榜、浏览量榜、画师总榜、全年龄榜、AI 榜、当前最热、本月收藏（引流门面与安全红线）；
+ * - **FREE**：每日推荐、全站收藏榜、浏览量榜、画师总榜、全年龄榜、AI 榜、当前最热、本月收藏（引流门面与安全红线）；
  * - **PRO**：新作榜、系列榜、壁纸榜、动图榜、长篇小说榜、人气画师（高频垂类筛选）；
- * - **MAX**：标签榜、热门搜索（含标签详情页）、每日推荐、画师均分榜、年代榜（语料高赞墙 / 个性化计算 / 质量淘金 / 历史考古）。
+ * - **MAX**：标签榜、热门搜索（含标签详情页）、画师均分榜、年代榜、稳定画师榜、高收藏率榜、单图插画榜、多图合集榜
+ *   （语料高赞墙 / 质量淘金 / 历史考古），以及语料标签专题（题材作者、精选更新）。
  *
  * 所有付费档榜单均采用「首屏预览（前 [DEFAULT_PREVIEW_LIMIT] 项）+ 翻页 / 筛选器拦截」策略，
  * 不在发现页入口一刀切阻断。
@@ -28,11 +30,8 @@ data class RankAccessSpec(
 
 object DiscoverRankPolicy {
 
-    /** 免费预览条目上限：覆盖约一屏半至两屏的精华内容，既能充分验证榜单价值又防整页白嫖（如 200 条热门搜索目录）。 */
-    const val DEFAULT_PREVIEW_LIMIT = 20
-
-    /** 标签榜首屏上限：对齐 pixshaft-api `/v1/discover/tag-rank` 默认 `limit = 15`，避免弹窗文案与实际预览条数不符。 */
-    const val TAG_RANK_PREVIEW_LIMIT = 15
+    /** 免费预览条目上限：统一对齐各付费榜单首屏分页（30 项），既能充分验证榜单价值又防整页白嫖（如 200 条热门搜索目录）。 */
+    const val DEFAULT_PREVIEW_LIMIT = 30
 
     private val specsByRoute: Map<TemplateRoute, RankAccessSpec> = listOf(
         // ── PRO 档（6 项）──
@@ -79,14 +78,13 @@ object DiscoverRankPolicy {
             benefitLineRes = R.string.rank_gate_benefit_trending_artists,
         ),
 
-        // ── MAX 档（5 个发现页入口 + 语料标签详情二级页）──
+        // ── MAX 档（8 个发现页入口 + 语料标签详情二级页）──
         RankAccessSpec(
             route = TemplateRoute.TAG_RANK,
             requiredTier = MembershipTier.MAX,
             titleRes = R.string.tag_rank,
             unlockHeadlineRes = R.string.rank_gate_headline_max,
             benefitLineRes = R.string.rank_gate_benefit_tag,
-            previewLimit = TAG_RANK_PREVIEW_LIMIT,
         ),
         RankAccessSpec(
             route = TemplateRoute.CORPUS_LIBRARY,
@@ -103,13 +101,6 @@ object DiscoverRankPolicy {
             benefitLineRes = R.string.rank_gate_benefit_tag,
         ),
         RankAccessSpec(
-            route = TemplateRoute.DAILY_RECOMMENDATIONS,
-            requiredTier = MembershipTier.MAX,
-            titleRes = R.string.daily_recommendations,
-            unlockHeadlineRes = R.string.rank_gate_headline_max,
-            benefitLineRes = R.string.rank_gate_benefit_daily_recommendations,
-        ),
-        RankAccessSpec(
             route = TemplateRoute.ARTIST_AVG_RANK,
             requiredTier = MembershipTier.MAX,
             titleRes = R.string.artist_avg_rank_title,
@@ -123,6 +114,34 @@ object DiscoverRankPolicy {
             unlockHeadlineRes = R.string.rank_gate_headline_max,
             benefitLineRes = R.string.rank_gate_benefit_year,
         ),
+        RankAccessSpec(
+            route = TemplateRoute.CONSISTENT_ARTISTS,
+            requiredTier = MembershipTier.MAX,
+            titleRes = R.string.consistent_artists_rank_title,
+            unlockHeadlineRes = R.string.rank_gate_headline_max,
+            benefitLineRes = R.string.rank_gate_benefit_consistent_artists,
+        ),
+        RankAccessSpec(
+            route = TemplateRoute.CONVERSION_WORKS,
+            requiredTier = MembershipTier.MAX,
+            titleRes = R.string.conversion_works_rank_title,
+            unlockHeadlineRes = R.string.rank_gate_headline_max,
+            benefitLineRes = R.string.rank_gate_benefit_conversion_works,
+        ),
+        RankAccessSpec(
+            route = TemplateRoute.SINGLE_WORKS,
+            requiredTier = MembershipTier.MAX,
+            titleRes = R.string.single_works_rank_title,
+            unlockHeadlineRes = R.string.rank_gate_headline_max,
+            benefitLineRes = R.string.rank_gate_benefit_single_works,
+        ),
+        RankAccessSpec(
+            route = TemplateRoute.GALLERY_WORKS,
+            requiredTier = MembershipTier.MAX,
+            titleRes = R.string.gallery_works_rank_title,
+            unlockHeadlineRes = R.string.rank_gate_headline_max,
+            benefitLineRes = R.string.rank_gate_benefit_gallery_works,
+        ),
     ).associateBy { it.route }
 
     @JvmStatic
@@ -132,13 +151,27 @@ object DiscoverRankPolicy {
     fun requiredTierOf(route: TemplateRoute): MembershipTier =
         specsByRoute[route]?.requiredTier ?: MembershipTier.FREE
 
+    /**
+     * 该路由在当前渠道是否提供入口。Lite（Google Play）不售卖订阅，付费榜单由服务端鉴权后只剩
+     * 一页永远解不开的预览，所以发现页入口与 TemplateActivity 都以此为准整项隐藏 / 拒开。
+     */
+    @JvmStatic
+    fun isAvailable(route: TemplateRoute): Boolean = isAvailable(route, BuildConfig.IS_LITE)
+
+    internal fun isAvailable(route: TemplateRoute, isLite: Boolean): Boolean =
+        !isLite || (
+            requiredTierOf(route) == MembershipTier.FREE &&
+                route != TemplateRoute.CORPUS_TOPIC_AUTHORS &&
+                route != TemplateRoute.CORPUS_TOPIC_UPDATES
+            )
+
     /** 返回所有需要 PRO 或 MAX 的路由配置（供单测与策略校验）。 */
     fun allGatedSpecs(): Collection<RankAccessSpec> = specsByRoute.values
 
     /**
      * 预览态裁剪纯函数：
      * - 仅对真正的榜单内容项计数（跳过 [isAuxiliaryItem] 为 true 的页头提示/作者条等装饰条目），
-     *   确保「前 20 项」实打实是 20 条内容，不被页头占走名额；
+     *   确保「前 30 项」实打实是 30 条内容，不被页头占走名额；
      * - 只有在「列表非空 且（仍有下一页 或 内容条数超过预览上限）」时才报告 [hasMoreBehindGate]=true，
      *   避免给只有几条数据的稀疏榜单（例如 2007 年仅 8 件作品）误挂升级卡。
      */

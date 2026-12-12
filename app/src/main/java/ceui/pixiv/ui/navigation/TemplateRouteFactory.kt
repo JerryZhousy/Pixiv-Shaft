@@ -43,6 +43,8 @@ import ceui.pixiv.plaza.ui.PlazaPostDetailFragment
 import ceui.pixiv.services.appServices
 import ceui.pixiv.snapshot.SnapshotBackfillFragment
 import ceui.pixiv.snapshot.SnapshotManagerFragment
+import ceui.pixiv.qrlogin.QrLoginDisplayFragment
+import ceui.pixiv.qrlogin.QrLoginScanFragment
 import ceui.pixiv.transfer.DeviceTransferFragment
 import ceui.pixiv.ui.account.AccountSwitchV3Fragment
 import ceui.pixiv.ui.account.EmailBackupV3Fragment
@@ -93,14 +95,18 @@ import ceui.pixiv.ui.prime.PrimeTagsFragment
 import ceui.pixiv.ui.recommend.AI_ONLY
 import ceui.pixiv.ui.recommend.ArtistRankFeedFragment
 import ceui.pixiv.ui.recommend.BookmarkRankFragment
+import ceui.pixiv.ui.recommend.ConsistentArtistsRankFragment
+import ceui.pixiv.ui.recommend.ConversionWorksRankFragment
 import ceui.pixiv.ui.recommend.DailyRecommendationsFragment
 import ceui.pixiv.ui.recommend.FragmentEventHistory
 import ceui.pixiv.ui.recommend.FragmentRecentRecommend
 import ceui.pixiv.ui.recommend.FragmentSiteRecommend
+import ceui.pixiv.ui.recommend.GalleryWorksRankFragment
 import ceui.pixiv.ui.recommend.MonthRankFragment
 import ceui.pixiv.ui.recommend.NovelLengthRankFragment
 import ceui.pixiv.ui.recommend.RESTRICT_SFW
 import ceui.pixiv.ui.recommend.SeriesRankFragment
+import ceui.pixiv.ui.recommend.SingleWorksRankFragment
 import ceui.pixiv.ui.recommend.TagRankFragment
 import ceui.pixiv.ui.recommend.TrendingArtistsFragment
 import ceui.pixiv.ui.recommend.UgoiraRankFragment
@@ -114,6 +120,7 @@ import ceui.pixiv.ui.settings.ManageStorageSettingsFragment
 import ceui.pixiv.ui.settings.NovelHeaderSettingsFragment
 import ceui.pixiv.ui.settings.ThemeColorFeedFragment
 import ceui.pixiv.ui.settings.ViewerDismissTuningFragment
+import ceui.pixiv.ui.settings.CloudSyncSettingsFragment
 import ceui.pixiv.ui.settings.WebDavSettingsFragment
 import ceui.pixiv.ui.synonym.SynonymDictFragment
 import ceui.pixiv.ui.translate.ComicTextDetectorDownloadFragment
@@ -394,6 +401,9 @@ object TemplateRouteFactory {
             TemplateRoute.DEVICE_TRANSFER -> DeviceTransferFragment()
             TemplateRoute.WEBDAV_SETTINGS -> WebDavSettingsFragment()
             TemplateRoute.PNR_SETTINGS -> ceui.pixiv.pnr.PnrSettingsFragment()
+            TemplateRoute.CLOUD_SYNC -> CloudSyncSettingsFragment()
+            TemplateRoute.QR_LOGIN -> QrLoginScanFragment()
+            TemplateRoute.QR_LOGIN_DISPLAY -> QrLoginDisplayFragment()
             TemplateRoute.VIEWER_DISMISS_TUNING -> ViewerDismissTuningFragment()
             TemplateRoute.NOVEL_HEADER_SETTINGS -> NovelHeaderSettingsFragment()
             // 旧 key 是线上契约不能删；已移除的空捐赠页安全降级到关于页。
@@ -540,6 +550,10 @@ object TemplateRouteFactory {
             TemplateRoute.SITE_RECOMMEND -> FragmentSiteRecommend()
             TemplateRoute.ARTIST_RANK -> ArtistRankFeedFragment.newInstance("total")
             TemplateRoute.ARTIST_AVG_RANK -> ArtistRankFeedFragment.newInstance("avg")
+            TemplateRoute.CONSISTENT_ARTISTS -> ConsistentArtistsRankFragment.newInstance()
+            TemplateRoute.CONVERSION_WORKS -> ConversionWorksRankFragment.newInstance()
+            TemplateRoute.SINGLE_WORKS -> SingleWorksRankFragment.newInstance()
+            TemplateRoute.GALLERY_WORKS -> GalleryWorksRankFragment.newInstance()
             TemplateRoute.VIEW_RANK -> ViewRankFragment.newInstance()
             TemplateRoute.PIXIV_COMIC -> ComicTopFeedFragment()
             TemplateRoute.FANBOX_HOME -> FanboxHomeFragment()

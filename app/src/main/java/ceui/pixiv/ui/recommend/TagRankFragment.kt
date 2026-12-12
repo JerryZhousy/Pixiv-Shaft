@@ -10,6 +10,7 @@ import ceui.lisa.activities.TemplateActivity
 import ceui.lisa.databinding.CellTagRankBinding
 import ceui.lisa.databinding.FragmentToolbarFeedBinding
 import ceui.lisa.utils.Common
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.api.Client
 import ceui.pixiv.feeds.FeedFragment
 import ceui.pixiv.feeds.FeedItem
@@ -40,6 +41,8 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
 
     @Inject lateinit var entitlements: PlanEntitlements
 
+    @Inject lateinit var analytics: Analytics
+
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
     private val numberFormat = NumberFormat.getIntegerInstance()
     private val previewGlide by lazy(LazyThreadSafetyMode.NONE) { Glide.with(this) }
@@ -47,8 +50,17 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
 
     override val feedViewModel by feedViewModels<String> {
         FeedSource { cursor ->
-            val page = Client.pixshaft.tagRank(r18 = corpusMaxRestrict(), cursor = cursor)
-            FeedPage(page.tags.map(::TagRankItem), page.next_cursor)
+            val resumed = RankPreviewPaging.isResume(cursor)
+            val page = Client.pixshaft.tagRank(
+                r18 = corpusMaxRestrict(),
+                cursor = cursor.takeUnless { resumed },
+                limit = PAGE_SIZE,
+            )
+            FeedPage(
+                page.tags.map(::TagRankItem),
+                RankPreviewPaging.nextCursor(
+                    page.next_cursor, page.preview, page.tags.size, DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT, resumed),
+            )
         }
     }
 
@@ -56,14 +68,14 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
         super.onViewCreated(view, savedInstanceState)
         setUpToolbar(binding, feedBinding.feedListView)
         binding.toolbarTitle.setText(R.string.tag_rank)
-        observeRankEntitlement(entitlements) { rerenderFeedState() }
+        observeRankEntitlement(entitlements, TemplateRoute.TAG_RANK, analytics) { rerenderFeedState() }
     }
 
     override fun canLoadMore(state: FeedUiState): Boolean =
         super.canLoadMore(state) && !isRankPreviewGated(TemplateRoute.TAG_RANK, entitlements)
 
     override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        applyRankPreviewGate(TemplateRoute.TAG_RANK, entitlements, visibleItems, state)
+        applyRankPreviewGate(TemplateRoute.TAG_RANK, entitlements, analytics, visibleItems, state)
 
     override fun onListReady(listView: RecyclerView) {
         listView.itemAnimator = null
@@ -94,7 +106,9 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
             cell.binding.workCount.text = getString(R.string.corpus_tag_work_count, numberFormat.format(tag.count))
             cell.binding.bindRankImagePreviews(tag.preview, previewGlide)
         },
-        rankUpgradeFooterRenderer { showRankUpgradeSheet(it.route, previewCount = it.previewCount) },
+        rankUpgradeFooterRenderer(analytics, entitlements) {
+            showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+        },
     )
 
     private fun showTagQuickMenu(tagName: String) {
@@ -106,7 +120,15 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
             labels += ctx.getString(R.string.corpus_topic_authors)
             actions += {
                 if (isRankPreviewGated(TemplateRoute.TAG_RANK, entitlements)) {
-                    showRankUpgradeSheet(TemplateRoute.TAG_RANK, RankUpgradeSheet.Trigger.TOPIC_ACTION)
+                    if (showRankUpgradeSheet(TemplateRoute.TAG_RANK, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                        trackRankGateActionBlock(
+                            analytics = analytics,
+                            entitlements = entitlements,
+                            route = TemplateRoute.TAG_RANK,
+                            trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                            method = Analytics.RankGateBlockMethod.TOPIC_AUTHORS,
+                        )
+                    }
                 } else {
                     CorpusTopicNavigation.openAuthors(ctx, topicTag)
                 }
@@ -114,7 +136,15 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
             labels += ctx.getString(R.string.corpus_topic_updates)
             actions += {
                 if (isRankPreviewGated(TemplateRoute.TAG_RANK, entitlements)) {
-                    showRankUpgradeSheet(TemplateRoute.TAG_RANK, RankUpgradeSheet.Trigger.TOPIC_ACTION)
+                    if (showRankUpgradeSheet(TemplateRoute.TAG_RANK, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                        trackRankGateActionBlock(
+                            analytics = analytics,
+                            entitlements = entitlements,
+                            route = TemplateRoute.TAG_RANK,
+                            trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                            method = Analytics.RankGateBlockMethod.TOPIC_UPDATES,
+                        )
+                    }
                 } else {
                     CorpusTopicNavigation.openUpdates(
                         ctx,
@@ -137,6 +167,8 @@ class TagRankFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
     }
 
     companion object {
+        private const val PAGE_SIZE = 30
+
         @JvmStatic
         fun newInstance(): TagRankFragment = TagRankFragment()
     }

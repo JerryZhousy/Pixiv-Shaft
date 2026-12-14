@@ -279,6 +279,12 @@ public class Settings {
     //安全 DNS（DoH）自定义/排序列表；null 表示沿用默认内置列表
     private List<DohEndpointItem> dohEndpoints = null;
 
+    //安全 DNS（DoH）ALPN 协议优先级顺序；null 表示默认 http/1.1 → http/2 → http/3
+    private List<String> dohAlpnOrder = null;
+
+    //DoH H3（QUIC）超时时间（毫秒）
+    private int dohH3TimeoutMs = 3500;
+
     private boolean relatedIllustNoLimit = true;
 
     //图片加速代理（issue #865）。imageHostMode: 0=Pixiv 官方 1=pixiv.cat 2=pixiv.re 3=pixiv.nl 4=自定义反代；
@@ -326,6 +332,12 @@ public class Settings {
 
     //列表滑到边缘振动反馈（#1193），默认开启
     private boolean scrollEdgeHapticEnable = true;
+
+    // 应用内触感反馈各语义通道开关，默认全开
+    private boolean hapticControlsEnable = true;
+    private boolean hapticGesturesEnable = true;
+    private boolean hapticContentSettledEnable = true;
+    private boolean hapticOutcomesEnable = true;
 
     //插画/漫画瀑布流卡片上是否显示收藏按钮，默认显示
     private boolean showIllustCardBookmarkButton = true;
@@ -1187,6 +1199,22 @@ public class Settings {
         this.dohEndpoints = dohEndpoints == null ? null : new ArrayList<>(dohEndpoints);
     }
 
+    public List<String> getDohAlpnOrder() {
+        return dohAlpnOrder;
+    }
+
+    public void setDohAlpnOrder(List<String> dohAlpnOrder) {
+        this.dohAlpnOrder = dohAlpnOrder == null ? null : new ArrayList<>(dohAlpnOrder);
+    }
+
+    public int getDohH3TimeoutMs() {
+        return dohH3TimeoutMs;
+    }
+
+    public void setDohH3TimeoutMs(int dohH3TimeoutMs) {
+        this.dohH3TimeoutMs = dohH3TimeoutMs;
+    }
+
     public boolean isMainViewR18() {
         return mainViewR18;
     }
@@ -1657,6 +1685,38 @@ public class Settings {
 
     public void setScrollEdgeHapticEnable(boolean scrollEdgeHapticEnable) {
         this.scrollEdgeHapticEnable = scrollEdgeHapticEnable;
+    }
+
+    public boolean isHapticControlsEnable() {
+        return hapticControlsEnable;
+    }
+
+    public void setHapticControlsEnable(boolean hapticControlsEnable) {
+        this.hapticControlsEnable = hapticControlsEnable;
+    }
+
+    public boolean isHapticGesturesEnable() {
+        return hapticGesturesEnable;
+    }
+
+    public void setHapticGesturesEnable(boolean hapticGesturesEnable) {
+        this.hapticGesturesEnable = hapticGesturesEnable;
+    }
+
+    public boolean isHapticContentSettledEnable() {
+        return hapticContentSettledEnable;
+    }
+
+    public void setHapticContentSettledEnable(boolean hapticContentSettledEnable) {
+        this.hapticContentSettledEnable = hapticContentSettledEnable;
+    }
+
+    public boolean isHapticOutcomesEnable() {
+        return hapticOutcomesEnable;
+    }
+
+    public void setHapticOutcomesEnable(boolean hapticOutcomesEnable) {
+        this.hapticOutcomesEnable = hapticOutcomesEnable;
     }
 
     public int getSaveForSeparateAuthorStatus() {

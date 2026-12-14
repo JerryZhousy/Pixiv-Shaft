@@ -5,7 +5,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -67,6 +67,7 @@ import ceui.pixiv.ui.navigation.TemplateRoute
 import ceui.pixiv.ui.settings.IllustListLayoutPicker
 import ceui.pixiv.ui.slideshow.SlideshowLauncher
 import ceui.pixiv.utils.pinHostGlide
+import ceui.pixiv.utils.playToggleHaptic
 import ceui.pixiv.widgets.applyV3RefreshTheme
 import ceui.pixiv.witstudio.dialog.WitDialog
 import ceui.pixiv.witstudio.dialog.WitDialogAction
@@ -90,6 +91,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,6 +120,8 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
     private var initialSkeletonView: ArtlistDetailSkeletonView? = null
     private var initialErrorView: PlazaStateView? = null
     private var commentBar: PlazaReplyBar? = null
+    private var groupAssignSheet: ArtlistGroupAssignSheet? = null
+    private var groupAssignJob: Job? = null
     private var softInputLease: WindowSoftInputModeLease.Handle? = null
     private var imageViewerOpen = false
     private val imageViewer =
@@ -316,6 +320,10 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
     }
 
     override fun onDestroyView() {
+        groupAssignJob?.cancel()
+        groupAssignJob = null
+        groupAssignSheet?.dismiss()
+        groupAssignSheet = null
         softInputLease?.release()
         softInputLease = null
         tabMediator?.detach()
@@ -881,17 +889,22 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
             b.dockPrimaryBtn.compoundDrawablePadding = ctx.dp(4)
             b.dockPrimaryBtn.setOnClickListener { openFirstDisplayedWork() }
 
-            // Secondary: Edit (owner) or Collect/Saved (visitor)
+            // Secondary: Quick add from bookmarks (owner) or Collect/Saved (visitor)
             b.dockSecondaryBtn.isVisible = true
             if (isOwner) {
-                b.dockSecondaryBtn.text = getString(R.string.artlist_edit)
+                b.dockSecondaryBtn.text = getString(R.string.artlist_quick_add_short)
                 b.dockSecondaryBtn.setTextColor(palette.textAccent)
                 b.dockSecondaryBtn.background = ctx.ripple(
                     palette.pillSecondary(ctx.dpF(999f), ctx.hairlinePx()),
                     shape(ctx.dpF(999f), Color.WHITE),
                 )
-                b.dockSecondaryBtn.setCompoundDrawablesRelative(null, null, null, null)
-                b.dockSecondaryBtn.setOnClickListener { ArtlistNavigation.edit(ctx, list.id) }
+                val plusIcon = ContextCompat.getDrawable(ctx, R.drawable.ic_add_black_24dp)?.mutate()?.apply {
+                    setTint(palette.textAccent)
+                    setBounds(0, 0, ctx.dp(17), ctx.dp(17))
+                }
+                b.dockSecondaryBtn.setCompoundDrawablesRelative(plusIcon, null, null, null)
+                b.dockSecondaryBtn.compoundDrawablePadding = ctx.dp(4)
+                b.dockSecondaryBtn.setOnClickListener { openBookmarkPicker() }
             } else {
                 val saved = list.saved
                 b.dockSecondaryBtn.text = getString(
@@ -915,23 +928,39 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
                 b.dockSecondaryBtn.setCompoundDrawablesRelative(heartIcon, null, null, null)
                 b.dockSecondaryBtn.compoundDrawablePadding = ctx.dp(5)
                 b.dockSecondaryBtn.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    playToggleHaptic(it, !saved)
                     toggleSaveArtlist(list)
                 }
             }
         } else {
-            // No visible works: hide Browse, elevate Edit / Collect to primary CTA.
-            b.dockSecondaryBtn.isVisible = false
-            b.dockPrimaryBtn.setCompoundDrawablesRelative(null, null, null, null)
+            // No visible works: elevate Quick Add from Bookmarks (owner) or Collect (visitor) to primary CTA.
             if (isOwner) {
-                b.dockPrimaryBtn.text = getString(R.string.artlist_edit)
+                b.dockPrimaryBtn.text = getString(R.string.artlist_quick_add_bookmarks)
                 b.dockPrimaryBtn.setTextColor(palette.onPrimary)
                 b.dockPrimaryBtn.background = ctx.ripple(
                     palette.pillPrimary(ctx.dpF(999f)),
                     shape(ctx.dpF(999f), Color.WHITE),
                 )
-                b.dockPrimaryBtn.setOnClickListener { ArtlistNavigation.edit(ctx, list.id) }
+                val plus = ContextCompat.getDrawable(ctx, R.drawable.ic_add_black_24dp)?.mutate()?.apply {
+                    setTint(palette.onPrimary)
+                    setBounds(0, 0, ctx.dp(18), ctx.dp(18))
+                }
+                b.dockPrimaryBtn.setCompoundDrawablesRelative(plus, null, null, null)
+                b.dockPrimaryBtn.compoundDrawablePadding = ctx.dp(5)
+                b.dockPrimaryBtn.setOnClickListener { openBookmarkPicker() }
+
+                b.dockSecondaryBtn.isVisible = true
+                b.dockSecondaryBtn.text = getString(R.string.artlist_edit)
+                b.dockSecondaryBtn.setTextColor(palette.textAccent)
+                b.dockSecondaryBtn.background = ctx.ripple(
+                    palette.pillSecondary(ctx.dpF(999f), ctx.hairlinePx()),
+                    shape(ctx.dpF(999f), Color.WHITE),
+                )
+                b.dockSecondaryBtn.setCompoundDrawablesRelative(null, null, null, null)
+                b.dockSecondaryBtn.setOnClickListener { ArtlistNavigation.edit(ctx, list.id) }
             } else {
+                b.dockSecondaryBtn.isVisible = false
+                b.dockPrimaryBtn.setCompoundDrawablesRelative(null, null, null, null)
                 val saved = list.saved
                 b.dockPrimaryBtn.text = getString(
                     if (saved) R.string.artlist_collected else R.string.artlist_collect,
@@ -944,7 +973,7 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
                 }
                 b.dockPrimaryBtn.background = ctx.ripple(bg, shape(ctx.dpF(999f), Color.WHITE))
                 b.dockPrimaryBtn.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    playToggleHaptic(it, !saved)
                     toggleSaveArtlist(list)
                 }
             }
@@ -1190,13 +1219,24 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
                     }
                 }
             }
+            val isOwner = list.uid == SessionManager.loggedInUid
+            if (isOwner) {
+                item(getString(R.string.artlist_quick_add_bookmarks), R.drawable.ic_baseline_bookmark_24) {
+                    openBookmarkPicker()
+                }
+            }
+            if (isOwner || list.saved) {
+                item(getString(R.string.artlist_group_assign_title), R.drawable.ic_local_folder) {
+                    openGroupAssign()
+                }
+            }
             item(getString(R.string.artlist_more_add), R.drawable.ic_add_black_24dp) {
                 startActivity(
                     Intent(requireContext(), TemplateActivity::class.java)
                         .putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.SEARCH.key),
                 )
             }
-            if (list.uid == SessionManager.loggedInUid) {
+            if (isOwner) {
                 item(getString(R.string.artlist_edit), R.drawable.ic_collections_black_24dp) {
                     ArtlistNavigation.edit(requireContext(), list.id)
                 }
@@ -1245,6 +1285,10 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
             val following = communityCenter.isFollowingCached(list.uid) ?: false
             toggleFollowOwner(list.uid, following)
         }
+
+        override fun onGroupClick() {
+            openGroupAssign()
+        }
     }
 
     internal val worksHeaderCallbacks = object : ArtlistWorksHeaderCallbacks {
@@ -1287,6 +1331,10 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
 
         override fun onSeeAllOverview() {
             selectTab(ArtlistDetailTab.OVERVIEW)
+        }
+
+        override fun onQuickAddBookmarks() {
+            openBookmarkPicker()
         }
     }
 
@@ -1372,6 +1420,61 @@ class ArtlistDetailFragment : Fragment(R.layout.fragment_artlist_detail) {
     }
 
     internal fun canEdit(): Boolean = currentList?.uid == SessionManager.loggedInUid
+
+    internal fun openBookmarkPicker() {
+        val list = currentList ?: return
+        if (list.uid != SessionManager.loggedInUid || childFragmentManager.isStateSaved) return
+        if (childFragmentManager.findFragmentByTag(ArtlistBookmarkPickerDialogFragment.TAG) != null) return
+        val loadedIds = worksFeedViewModel.uiState.value.visibleItems
+            .filterIsInstance<IllustFeedItem>()
+            .map { it.illust.id }
+        ArtlistBookmarkPickerDialogFragment.newInstance(
+            listId = list.id,
+            listName = list.name,
+            listIsNsfw = list.isNsfw || list.groupNsfw,
+            knownWorkIds = loadedIds,
+        ).show(childFragmentManager, ArtlistBookmarkPickerDialogFragment.TAG)
+    }
+
+    internal fun openGroupAssign() {
+        val list = currentList ?: return
+        val uid = SessionManager.loggedInUid
+        if (uid <= 0L || (list.uid != uid && !list.saved)) return
+        val appCtx = requireContext().applicationContext
+        groupAssignJob?.cancel()
+        groupAssignJob = viewLifecycleOwner.lifecycleScope.launch {
+            val groups = try {
+                ArtlistRepository.groups(uid, if (list.uid == uid) "mine" else "saved").groups
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                model.groups.value.groups
+            }
+            if (!isAdded || view == null || currentList?.id != list.id) return@launch
+            groupAssignSheet?.dismiss()
+            groupAssignSheet = showArtlistGroupAssignSheet(
+                context = requireContext(),
+                targetList = list,
+                currentGroupId = list.groupId,
+                groups = groups,
+                onSelectGroup = { picked ->
+                    val targetId = list.id
+                    val pickedId = picked?.id
+                    model.mutate { actorUid ->
+                        val updated = ArtlistRepository.assignGroup(actorUid, targetId, pickedId)
+                        if (updated.groupName != null) {
+                            appCtx.getString(R.string.artlist_group_assign_done, updated.groupName)
+                        } else {
+                            appCtx.getString(R.string.artlist_group_unassign_done)
+                        }
+                    }
+                },
+                onCreateGroup = { name, isNsfw, onCreated, onErr ->
+                    model.createGroup(name, isNsfw, onDone = onCreated, onError = onErr)
+                },
+            )
+        }
+    }
 
     internal fun setCover(illust: Illust) {
         model.mutate { uid ->

@@ -16,7 +16,8 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
+import ceui.pixiv.utils.playToggleHaptic
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -86,6 +87,7 @@ internal interface ArtlistHeroCallbacks {
     fun onQuickActionClick()
     fun onCuratorClick()
     fun onFollowCuratorClick()
+    fun onGroupClick() = Unit
 }
 
 internal data class ArtlistStickyTabState(
@@ -103,6 +105,7 @@ internal data class ArtlistWorksHeaderState(
     val selectedTag: String?,
     val selectedArtistId: Long?,
     val descriptionExpanded: Boolean,
+    val isOwner: Boolean = false,
 )
 
 internal interface ArtlistWorksHeaderCallbacks {
@@ -116,6 +119,7 @@ internal interface ArtlistWorksHeaderCallbacks {
     fun onSelectTypeFilter(filter: ArtlistWorkTypeFilter)
     fun onClearFilters()
     fun onSeeAllOverview()
+    fun onQuickAddBookmarks() = Unit
 }
 
 /**
@@ -250,7 +254,34 @@ internal class ArtlistHeroView(
             LinearLayout.LayoutParams(context.dp(12), context.dp(12)).apply { marginStart = context.dp(5) },
         )
     }
+    private val nsfwPill = context.label(
+        context.getString(R.string.artlist_badge_nsfw),
+        10.5f,
+        700,
+        ArtlistRoseAccent.glassBadgeText(),
+    ).apply {
+        letterSpacing = 0.04f
+        maxLines = 1
+        setPadding(context.dp(8), context.dp(4), context.dp(8), context.dp(4))
+        background = shape(
+            context.dpF(999f),
+            ArtlistRoseAccent.glassBadgeFill(),
+            ArtlistRoseAccent.glassBadgeStroke(),
+            context.hairlinePx(),
+        )
+        isVisible = false
+    }
+    private val groupPill = context.label("", 11f, 600, Color.WHITE).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(context.dp(9), context.dp(4), context.dp(9), context.dp(4))
+        isClickable = true
+        isFocusable = true
+        pressScale(0.95f)
+        isVisible = false
+    }
     private val updatedText = context.label("", 11.5f, 500, 0xD9FFFFFF.toInt()).apply {
+        setPadding(0, context.dp(4), 0, context.dp(4))
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -352,11 +383,11 @@ internal class ArtlistHeroView(
         val identityRight = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(titleView, LinearLayout.LayoutParams(-1, -2))
-            val handleRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(idPill, LinearLayout.LayoutParams(-2, -2))
-                addView(updatedText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(8) })
+            val handleRow = ArtlistWrapLayout(context, hGapPx = context.dp(7), vGapPx = context.dp(5)).apply {
+                addView(idPill, ViewGroup.LayoutParams(-2, -2))
+                addView(nsfwPill, ViewGroup.LayoutParams(-2, -2))
+                addView(groupPill, ViewGroup.LayoutParams(-2, -2))
+                addView(updatedText, ViewGroup.LayoutParams(-2, -2))
             }
             addView(handleRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
             val metricsRow = LinearLayout(context).apply {
@@ -474,8 +505,38 @@ internal class ArtlistHeroView(
         titleView.text = list.name
         idPillText.text = context.getString(R.string.artlist_detail_id_badge, list.id)
         idPill.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            WitHaptics.tick(it)
             callbacks.onCopyLinkClick()
+        }
+        nsfwPill.isVisible = list.isNsfw
+        val groupLabel = list.groupName?.takeIf { it.isNotBlank() }
+        val canOrganize = state.isOwner || list.saved
+        groupPill.isVisible = groupLabel != null
+        if (groupLabel != null) {
+            groupPill.text = groupLabel
+            val bg = if (list.groupNsfw) {
+                groupPill.setTextColor(ArtlistRoseAccent.glassBadgeText())
+                shape(context.dpF(999f), 0x4CE11D48, 0x80FB7185.toInt(), context.hairlinePx())
+            } else {
+                groupPill.setTextColor(Color.WHITE)
+                shape(context.dpF(999f), 0x36FFFFFF, 0x52FFFFFF, context.hairlinePx())
+            }
+            groupPill.background = if (canOrganize) {
+                context.ripple(bg, shape(context.dpF(999f), Color.WHITE))
+            } else {
+                bg
+            }
+            groupPill.isClickable = canOrganize
+            groupPill.setOnClickListener(
+                if (canOrganize) {
+                    View.OnClickListener { v ->
+                        WitHaptics.tick(v)
+                        callbacks.onGroupClick()
+                    }
+                } else {
+                    null
+                },
+            )
         }
         val ts = if (list.updatedAt > 0L) list.updatedAt else list.createdAt
         val rel = formatArtlistRelativeTime(context, ts)
@@ -597,7 +658,11 @@ internal class ArtlistHeroView(
             lastSavedState = saved
         }
         quickActionBtn.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            if (state.isOwner) {
+                WitHaptics.selection(it)
+            } else {
+                playToggleHaptic(it, !state.list.saved)
+            }
             callbacks.onQuickActionClick()
         }
     }
@@ -781,7 +846,7 @@ internal class ArtlistStickyTabBarView(
     ) as TabLayout).apply {
         val gradient = GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(palette.primary, palette.scrollProgressMid),
+            artlistThemeAccentGradientColors(palette, context.color(R.color.v3_bg)),
         ).apply {
             cornerRadius = context.dpF(99f)
             setSize(-1, context.dp(3))
@@ -940,10 +1005,7 @@ internal class ArtlistWorksHeaderView(
         isClickable = true
         isFocusable = true
         val bar = View(context).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(palette.primary, palette.scrollProgressMid),
-            ).apply { cornerRadius = context.dpF(99f) }
+            background = artlistAccentBarDrawable(palette, context.dpF(99f), palette.cardFill)
         }
         addView(bar, LinearLayout.LayoutParams(context.dp(3), LinearLayout.LayoutParams.MATCH_PARENT).apply { marginEnd = context.dp(11) })
         val textCol = LinearLayout(context).apply {
@@ -1188,6 +1250,8 @@ internal class ArtlistWorksHeaderView(
                 context.artlistSectionHeader(
                     title = context.getString(R.string.artlist_detail_section_works),
                     countText = countPill,
+                    trailingText = if (state.isOwner) context.getString(R.string.artlist_quick_add_short) else null,
+                    onTrailingClick = if (state.isOwner) callbacks::onQuickAddBookmarks else null,
                 ),
             )
 
@@ -1249,6 +1313,7 @@ internal class ArtlistWorksHeaderView(
                 pressScale(0.95f)
                 setOnClickListener { callbacks.onTagClick(tag) }
                 setOnLongClickListener {
+                    WitHaptics.prepareLongClick(it)
                     callbacks.onTagLongClick(tag)
                     true
                 }
@@ -1465,6 +1530,7 @@ internal class ArtlistWorksHeaderView(
             nameLabel.typeface = context.v3Font(if (selected) 700 else 500)
             setOnClickListener { cb.onArtistClick(item) }
             setOnLongClickListener {
+                WitHaptics.prepareLongClick(it)
                 cb.onArtistLongClick(item)
                 true
             }

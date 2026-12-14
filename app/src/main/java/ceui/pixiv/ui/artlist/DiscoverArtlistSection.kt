@@ -35,6 +35,7 @@ import ceui.lisa.utils.GlideUtil
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.ui.discovery.DiscoverViewModel
 import ceui.pixiv.ui.notification.ZeroPaddingInsetDrawable
+import ceui.pixiv.utils.playToggleHaptic
 import ceui.pixiv.witstudio.haptic.WitHaptics
 import ceui.pixiv.witstudio.theme.V3Palette
 import ceui.pixiv.witstudio.theme.cardSurface
@@ -123,6 +124,34 @@ class DiscoverArtlistSection @JvmOverloads constructor(
         fontFeatureSettings = "tnum"
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private val searchButton = FrameLayout(context).apply {
+        minimumWidth = context.dp(44)
+        minimumHeight = context.dp(48)
+        contentDescription = context.getString(R.string.artlist_search_action)
+        isClickable = true
+        isFocusable = true
+        pressScale(0.92f)
+        val circle = FrameLayout(context).apply {
+            background = context.ripple(
+                shape(context.dpF(999f), palette.alpha10, palette.alpha20, context.hairlinePx()),
+                shape(context.dpF(999f), Color.WHITE),
+            )
+            addView(
+                ImageView(context).apply {
+                    setImageResource(R.drawable.ic_search_black_24dp)
+                    imageTintList = ColorStateList.valueOf(palette.textAccent)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                FrameLayout.LayoutParams(context.dp(18), context.dp(18), Gravity.CENTER),
+            )
+        }
+        addView(circle, FrameLayout.LayoutParams(context.dp(34), context.dp(34), Gravity.CENTER))
+        setOnClickListener { v ->
+            WitHaptics.tick(v)
+            ArtlistNavigation.search(context, "all")
+        }
     }
 
     private val seeAllButton = LinearLayout(context).apply {
@@ -306,7 +335,8 @@ class DiscoverArtlistSection @JvmOverloads constructor(
             )
         }
         header.addView(titleCol, LayoutParams(0, -2, 1f))
-        header.addView(seeAllButton, LayoutParams(-2, -2).apply { marginStart = context.dp(8) })
+        header.addView(searchButton, LayoutParams(context.dp(44), context.dp(48)).apply { marginStart = context.dp(4) })
+        header.addView(seeAllButton, LayoutParams(-2, -2).apply { marginStart = context.dp(2) })
         addView(header, LayoutParams(-1, -2))
 
         // Assemble Lane Pills
@@ -1261,7 +1291,7 @@ internal class DiscoverArtlistCardView(
             lastSavedState = saved
             quickActionBtn.setOnClickListener { v ->
                 if (!saveBusy) {
-                    WitHaptics.toggle(v, !saved)
+                    playToggleHaptic(v, !saved)
                     onQuickActionClick()
                 }
             }

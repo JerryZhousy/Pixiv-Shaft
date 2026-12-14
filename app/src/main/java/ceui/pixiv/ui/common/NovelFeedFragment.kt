@@ -3,7 +3,7 @@ package ceui.pixiv.ui.common
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
-import android.view.HapticFeedbackConstants
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import android.view.View
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -346,7 +346,7 @@ abstract class NovelFeedFragment(
             val onCardLongPress = View.OnLongClickListener { v ->
                 val pressed = cell.itemOrNull ?: return@OnLongClickListener false
                 if (pressed.pnrCollapsedVerdict != null) return@OnLongClickListener false
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                WitHaptics.prepareLongClick(v)
                 showNovelCardMenu(pressed)
                 true
             }
@@ -377,6 +377,7 @@ abstract class NovelFeedFragment(
             }
             cell.binding.like.setOnClick { toggleNovelLike(cell) }
             cell.binding.like.setOnLongClickListener {
+                WitHaptics.prepareLongClick(it)
                 openNovelTagBookmark(cell.item.novel)
                 true
             }

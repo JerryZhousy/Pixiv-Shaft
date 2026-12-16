@@ -16,6 +16,7 @@ import ceui.lisa.R
 import ceui.lisa.activities.SearchActivity
 import ceui.lisa.activities.Shaft
 import ceui.lisa.activities.TemplateActivity
+import ceui.lisa.activities.UActivity
 import ceui.lisa.databinding.FragmentToolbarFeedBinding
 import ceui.lisa.utils.DensityUtil
 import ceui.lisa.utils.Params
@@ -46,18 +47,32 @@ import ceui.pixiv.ui.common.tintMenuIconsWhite
 import ceui.pixiv.ui.common.viewBinding
 import ceui.pixiv.ui.common.withMirroredBookmarks
 import ceui.pixiv.ui.navigation.TemplateRoute
+import ceui.pixiv.ui.recommend.DiscoverRankPolicy
 import ceui.pixiv.ui.recommend.RankUpgradeSheet
+import ceui.pixiv.ui.recommend.applyRankPreviewGate
+import ceui.pixiv.ui.recommend.isRankPreviewGated
 import ceui.pixiv.ui.recommend.observeRankEntitlement
+import ceui.pixiv.ui.recommend.rankUpgradeFooterRenderer
 import ceui.pixiv.ui.recommend.showRankUpgradeSheet
 import ceui.pixiv.ui.recommend.trackRankGateActionBlock
 import ceui.pixiv.ui.usage.MembershipTier
 import ceui.pixiv.ui.usage.PlanEntitlements
+import ceui.pixiv.witstudio.dialog.WitDialog
+import ceui.pixiv.witstudio.theme.V3Palette
+import ceui.pixiv.witstudio.theme.color
+import ceui.pixiv.witstudio.theme.dp
+import ceui.pixiv.witstudio.theme.dpF
+import ceui.pixiv.witstudio.theme.hairlinePx
+import ceui.pixiv.witstudio.theme.label
+import ceui.pixiv.witstudio.theme.shape
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import java.io.IOException
+import javax.inject.Inject
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -65,24 +80,49 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import javax.inject.Inject
 
 private suspend fun <T> loadTopic(
     request: suspend () -> T,
     waitingForFirstItems: (T) -> Boolean,
     waits: List<Long> = listOf(1500L, 3000L, 5500L),
 ): T {
-    var page = request()
-    for (wait in waits) {
-        if (!waitingForFirstItems(page)) break
-        delay(wait)
-        page = request()
+    var page: T? = null
+    var lastError: Throwable? = null
+    var retryAfterUsed = false
+    for (attempt in 0..waits.size) {
+        try {
+            val loaded = request()
+            page = loaded
+            lastError = null
+            if (!waitingForFirstItems(loaded)) return loaded
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val retryAfterMs = FirstPartyApiSupport.parseRetryAfterMs(t, default503Ms = 15_000L)
+            // 仅对极短的限流退避（≤5s）保守重试一次；长等待（如 503 默认 15s）直接交由 UI 提示稍后重试，避免长阻塞。
+            if (retryAfterMs == null || retryAfterUsed || retryAfterMs > 5_000L || attempt >= waits.size) throw t
+            retryAfterUsed = true
+            lastError = t
+            delay(retryAfterMs)
+            continue
+        }
+        if (attempt < waits.size) {
+            delay(waits[attempt])
+        }
     }
-    return page
+    return page ?: throw (lastError ?: IOException("Corpus topic unavailable"))
 }
 
 private data object PartialTopicUpdates : FeedItem {
     override val feedKey: Any get() = this
+}
+
+private data object TopicContinuationDividerItem : FeedItem {
+    override val feedKey: Any get() = "topic_continuation_divider"
+}
+
+private data object TopicPartialBannerItem : FeedItem {
+    override val feedKey: Any get() = "topic_partial_banner"
 }
 
 object CorpusTopicNavigation {
@@ -90,6 +130,7 @@ object CorpusTopicNavigation {
     const val TAGS = "corpusTopicTags"
     const val ARG_TITLE = "corpusTopicTitle"
     const val ARG_SUBTITLE = "corpusTopicSubtitle"
+    const val ARG_EXCLUDE_AI_OVERRIDE = "corpusTopicExcludeAi"
 
     @JvmStatic
     fun openAuthors(context: Context, tag: String) {
@@ -108,6 +149,7 @@ object CorpusTopicNavigation {
         tags: List<String>,
         title: String? = null,
         subtitle: String? = null,
+        excludeAiOverride: Boolean? = null,
     ) {
         val cleanTags = CorpusTopicSupport.collectCleanTags(tags, emptyList(), MAX_TAGS)
         if (cleanTags.isEmpty()) return
@@ -118,6 +160,7 @@ object CorpusTopicNavigation {
                 .apply {
                     if (!title.isNullOrBlank()) putExtra(ARG_TITLE, title)
                     if (!subtitle.isNullOrBlank()) putExtra(ARG_SUBTITLE, subtitle)
+                    if (excludeAiOverride != null) putExtra(ARG_EXCLUDE_AI_OVERRIDE, excludeAiOverride)
                 },
         )
     }
@@ -173,6 +216,7 @@ object CorpusTopicGate {
         title: String? = null,
         subtitle: String? = null,
         gateRoute: TemplateRoute = TemplateRoute.CORPUS_LIBRARY,
+        excludeAiOverride: Boolean? = null,
     ) {
         if (!fragment.isAdded) return
         val ctx = fragment.context ?: return
@@ -188,7 +232,7 @@ object CorpusTopicGate {
             }
             return
         }
-        CorpusTopicNavigation.openUpdates(ctx, tags, title, subtitle)
+        CorpusTopicNavigation.openUpdates(ctx, tags, title, subtitle, excludeAiOverride)
     }
 
     /** 供自定义 View（仅持有 Context，无 Fragment 实例）使用，通过 Hilt SingletonComponent EntryPoint 校验 MAX。 */
@@ -254,6 +298,7 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
     @Inject lateinit var analytics: Analytics
 
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
+    private val feedResultReporter = CorpusFeedResultReporter()
 
     private val topicTag: String
         get() = requireArguments().getString(CorpusTagsFragment.ARG_TAG).orEmpty().trim()
@@ -281,7 +326,15 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
                 }
             }
             val tag = CorpusTopicSupport.normalizeSingleTopicTag(topicTag) ?: return null
-            return getString(R.string.corpus_topic_authors_empty_action) to { openTagSearch(tag) }
+            return getString(R.string.corpus_topic_authors_empty_action) to {
+                analytics.corpusArtistAction(
+                    scope = Analytics.CorpusScope.TOPIC_AUTHORS,
+                    action = Analytics.CorpusArtistAction.OPEN_TAG_SEARCH,
+                    method = Analytics.CorpusInteractionMethod.EMPTY_STATE,
+                    currentTier = entitlements.currentCorpusUserTier(),
+                )
+                openTagSearch(tag)
+            }
         }
 
     override val feedViewModel by feedViewModels<String> {
@@ -296,7 +349,13 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
                 ?: return@FeedSource FeedPage(emptyList(), null)
             val r18 = corpusMaxRestrict()
             val page = loadTopic(
-                request = { Client.pixshaft.corpusTopicAuthors(tag, r18) },
+                request = {
+                    Client.pixshaft.corpusTopicAuthors(
+                        tag = tag,
+                        r18 = r18,
+                        limit = FirstPartyApiSupport.TOPIC_AUTHORS_PAGE_LIMIT,
+                    )
+                },
                 waitingForFirstItems = { it.pending && it.authors.isEmpty() },
             )
             // Positive matches are useful even while the local mirror is incomplete.
@@ -321,6 +380,7 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        feedResultReporter.restoreState(savedInstanceState)
         setUpToolbar(binding, feedBinding.feedListView)
         val tag = topicTag
         binding.toolbarTitle.text = getString(R.string.corpus_topic_authors)
@@ -333,6 +393,12 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
                         setIcon(R.drawable.ic_search_black_24dp)
                         setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                         setOnMenuItemClickListener {
+                            analytics.corpusArtistAction(
+                                scope = Analytics.CorpusScope.TOPIC_AUTHORS,
+                                action = Analytics.CorpusArtistAction.OPEN_TAG_SEARCH,
+                                method = Analytics.CorpusInteractionMethod.TOOLBAR,
+                                currentTier = entitlements.currentCorpusUserTier(),
+                            )
                             openTagSearch(cleanTag)
                             true
                         }
@@ -343,7 +409,15 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
         }
         var wasLocked = !entitlements.hasAccess(MembershipTier.MAX)
         if (wasLocked && savedInstanceState == null) {
-            showRankUpgradeSheet(TemplateRoute.CORPUS_LIBRARY, RankUpgradeSheet.Trigger.TOPIC_ACTION)
+            if (showRankUpgradeSheet(TemplateRoute.CORPUS_LIBRARY, RankUpgradeSheet.Trigger.TOPIC_ACTION)) {
+                trackRankGateActionBlock(
+                    analytics = analytics,
+                    entitlements = entitlements,
+                    route = TemplateRoute.CORPUS_LIBRARY,
+                    trigger = Analytics.RankGateTrigger.TOPIC_ACTION,
+                    method = Analytics.RankGateBlockMethod.TOPIC_AUTHORS,
+                )
+            }
         }
         observeRankEntitlement(entitlements) { snapshot ->
             val nowLocked = !snapshot.hasRankAccess(MembershipTier.MAX)
@@ -354,6 +428,75 @@ class CorpusTopicAuthorsFragment : UserFeedFragment(
             }
             wasLocked = nowLocked
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        feedResultReporter.saveState(outState)
+    }
+
+    override fun onListCommitted(state: FeedUiState) {
+        super.onListCommitted(state)
+        val authorCount = state.visibleItems.count { it is UserFeedItem }
+        feedResultReporter.onStateCommitted(
+            analytics = analytics,
+            scope = Analytics.CorpusScope.TOPIC_AUTHORS,
+            submode = Analytics.CorpusSearchSubmode.TOPIC_AUTHORS,
+            state = state,
+            contentCount = authorCount,
+            isLocked = !entitlements.hasAccess(MembershipTier.MAX),
+            previewLimit = null,
+            currentTier = entitlements.currentCorpusUserTier(),
+        )
+    }
+
+    override val supportsUserCardLongClick: Boolean get() = true
+
+    override fun onUserCardLongClick(item: UserFeedItem): Boolean {
+        val ctx = context ?: return false
+        val user = item.user ?: return false
+        if (user.id <= 0L || !CorpusTopicSupport.isAvailable()) return false
+        WitDialog.MenuDialogBuilder(ctx)
+            .setTitle(user.name.orEmpty())
+            .addItems(
+                arrayOf(
+                    ctx.getString(R.string.corpus_artist_card_menu_open_works),
+                    ctx.getString(R.string.corpus_artist_card_menu_open_profile),
+                ),
+            ) { dialog, which ->
+                dialog.dismiss()
+                val tier = entitlements.currentCorpusUserTier()
+                if (which == 0) {
+                    analytics.corpusArtistAction(
+                        scope = Analytics.CorpusScope.TOPIC_AUTHORS,
+                        action = Analytics.CorpusArtistAction.CARD_MENU_WORKS,
+                        method = Analytics.CorpusInteractionMethod.LONG_CLICK,
+                        currentTier = tier,
+                    )
+                    analytics.corpusEntry(
+                        entry = Analytics.CorpusEntry.ARTIST_CARD_MENU,
+                        scope = Analytics.CorpusScope.ARTIST_WORKS,
+                        currentTier = tier,
+                    )
+                    // 按接入指南：点选作者后用 user.id 查 works?artist=…，不能继续同时传 tag。
+                    CorpusNavigation.openArtistWorks(
+                        context = ctx,
+                        artistId = user.id,
+                        artistName = user.name,
+                        artistAvatarUrl = user.profile_image_urls?.medium,
+                    )
+                } else {
+                    analytics.corpusArtistAction(
+                        scope = Analytics.CorpusScope.TOPIC_AUTHORS,
+                        action = Analytics.CorpusArtistAction.CARD_MENU_PROFILE,
+                        method = Analytics.CorpusInteractionMethod.LONG_CLICK,
+                        currentTier = tier,
+                    )
+                    startActivity(Intent(ctx, UActivity::class.java).putExtra(Params.USER_ID, user.id))
+                }
+            }
+            .show()
+        return true
     }
 
     private fun openTagSearch(tag: String) {
@@ -379,6 +522,7 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
     @Inject lateinit var analytics: Analytics
 
     private val binding by viewBinding(FragmentToolbarFeedBinding::bind)
+    private val feedResultReporter = CorpusFeedResultReporter()
 
     private val rawTags: List<String>
         get() = requireArguments().getStringArrayList(CorpusTopicNavigation.TAGS).orEmpty()
@@ -409,10 +553,16 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
 
     override val feedViewModel by feedViewModels<String> {
         val raw = requireArguments().getStringArrayList(CorpusTopicNavigation.TAGS).orEmpty()
+        val excludeAiArg = if (requireArguments().containsKey(CorpusTopicNavigation.ARG_EXCLUDE_AI_OVERRIDE)) {
+            requireArguments().getBoolean(CorpusTopicNavigation.ARG_EXCLUDE_AI_OVERRIDE)
+        } else {
+            null
+        }
         val planEntitlements = entitlements
         var generation = 0L
         var step = 0L
         var pendingHeader: List<FeedItem> = emptyList()
+        var continuationDividerEmitted = false
         val cursorStore = LinkedHashMap<String, CorpusTopicCursor>()
 
         fun storeCursor(cursor: CorpusTopicCursor?): String? {
@@ -427,15 +577,47 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
         }
 
         FeedSource { cursorToken ->
-            if (!planEntitlements.hasAccess(MembershipTier.MAX)) {
-                return@FeedSource FeedPage(emptyList(), null)
-            }
+            val hasMax = planEntitlements.hasAccess(MembershipTier.MAX)
             val r18 = corpusMaxRestrict()
-            val excludeAi = CorpusTopicSupport.shouldExcludeAiOnServerForFeed()
+            if (!hasMax) {
+                if (cursorToken != null) return@FeedSource FeedPage(emptyList(), null)
+                generation++
+                step = 0L
+                pendingHeader = emptyList()
+                continuationDividerEmitted = false
+                cursorStore.clear()
+                val cleanTags = withContext(Dispatchers.Default) {
+                    CorpusTopicSupport.collectCleanTags(raw, emptyList(), CorpusTopicNavigation.MAX_TAGS)
+                }
+                if (cleanTags.isEmpty()) return@FeedSource FeedPage(emptyList(), null)
+                // 免费 / PRO 预览态走公开的首屏预览接口（不请求无预览额度的 topic-updates / topic-authors），
+                // 首屏底部由统一 applyRankPreviewGate 挂载与发现页一致的升级引导卡。
+                val (previewItems, nextCursor) = CorpusTopicMultiTagPager.collectFiltered(
+                    startCursor = CorpusTopicCursor.initial(cleanTags, emptySet()),
+                    r18 = r18,
+                    excludeAi = false,
+                    targetCount = DiscoverRankPolicy.DEFAULT_PREVIEW_LIMIT,
+                    maxRounds = 1,
+                    transform = { batch ->
+                        withContext(Dispatchers.Default) {
+                            batch.mapNotNull { IllustFeedItem.of(it) }
+                        }
+                    },
+                )
+                val works = previewItems.withMirroredBookmarks()
+                val header: List<FeedItem> = if (works.isNotEmpty() && cleanTags.size > 1) {
+                    listOf(TopicTagsHeaderItem(cleanTags))
+                } else {
+                    emptyList()
+                }
+                return@FeedSource FeedPage(header + works, storeCursor(nextCursor))
+            }
+            val excludeAi = excludeAiArg ?: CorpusTopicSupport.shouldExcludeAiOnServerForFeed()
             if (cursorToken == null) {
                 generation++
                 step = 0L
                 pendingHeader = emptyList()
+                continuationDividerEmitted = false
                 cursorStore.clear()
                 val cleanTags = withContext(Dispatchers.Default) {
                     CorpusTopicSupport.collectCleanTags(raw, emptyList(), CorpusTopicNavigation.MAX_TAGS)
@@ -540,8 +722,13 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
                     emptyList()
                 }
                 val nextToken = storeCursor(multiCursor)
+                val partialBanner = if (incomplete && works.isNotEmpty() && nextToken != null) {
+                    listOf(TopicPartialBannerItem)
+                } else {
+                    emptyList()
+                }
                 val body: List<FeedItem> = if (nextToken == null && incomplete) works + PartialTopicUpdates else works
-                return@FeedSource FeedPage(header + body, nextToken)
+                return@FeedSource FeedPage(header + partialBanner + body, nextToken)
             }
 
             val snapshot = cursorStore[cursorToken] ?: return@FeedSource FeedPage(emptyList(), null)
@@ -565,24 +752,40 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
             } else {
                 emptyList()
             }
-            FeedPage(header + works, storeCursor(nextCursor))
+            val divider = if (works.isNotEmpty() && !continuationDividerEmitted) {
+                continuationDividerEmitted = true
+                listOf(TopicContinuationDividerItem)
+            } else {
+                emptyList()
+            }
+            FeedPage(header + divider + works, storeCursor(nextCursor))
         }
     }
 
     override val detailContinuationCursor: String? get() = null
 
     override fun canLoadMore(state: FeedUiState): Boolean =
-        super.canLoadMore(state) && entitlements.hasAccess(MembershipTier.MAX)
+        super.canLoadMore(state) && !isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)
 
-    override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> =
-        if (entitlements.hasAccess(MembershipTier.MAX)) {
-            visibleItems
-        } else {
+    override fun transformDisplayItems(visibleItems: List<FeedItem>, state: FeedUiState): List<FeedItem> {
+        val gated = isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)
+        val sanitized = if (gated) {
             visibleItems.filterNot { it.isCorpusContinueItem() }
+        } else {
+            visibleItems
         }
+        return applyRankPreviewGate(
+            route = TemplateRoute.CORPUS_LIBRARY,
+            entitlements = entitlements,
+            analytics = analytics,
+            visibleItems = sanitized,
+            state = state,
+            isAuxiliaryItem = { it !is IllustFeedItem },
+        )
+    }
 
     override fun createDetailFeedPagination(): IllustDetailFeedPagination? =
-        if (entitlements.hasAccess(MembershipTier.MAX)) {
+        if (!isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)) {
             IllustDetailFeedPagination(feedViewModel) { feedViewModel.continueCorpusPaging() }
         } else {
             null
@@ -603,10 +806,58 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
 
     override fun onCreateRenderers() = super.onCreateRenderers() +
         topicAuthorsStripRenderer(illustGlide) { topicTag ->
+            analytics.corpusFeedAction(
+                scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                action = Analytics.CorpusFeedAction.TOPIC_OPEN_AUTHORS,
+                currentTier = entitlements.currentCorpusUserTier(),
+                method = Analytics.CorpusInteractionMethod.HERO,
+            )
             CorpusTopicGate.openAuthors(this, entitlements, analytics, topicTag)
         } +
         topicTagsHeaderRenderer() +
-        feedViewModel.corpusPagingContinuationRenderer() +
+        feedRenderer<TopicPartialBannerItem, ItemFeedAppendFooterBinding>(
+            inflate = ItemFeedAppendFooterBinding::inflate,
+            fullSpan = true,
+            create = { cell ->
+                val footer = cell.binding
+                footer.feedFooterProgress.isVisible = false
+                footer.feedFooterPaused.isVisible = true
+                footer.feedFooterPaused.setText(R.string.corpus_channel_partial_banner)
+                footer.root.setOnClickListener {
+                    analytics.corpusFeedAction(
+                        scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                        action = Analytics.CorpusFeedAction.PARTIAL_REFRESH,
+                        currentTier = entitlements.currentCorpusUserTier(),
+                        method = Analytics.CorpusInteractionMethod.BANNER,
+                    )
+                    feedViewModel.refresh()
+                }
+            },
+        ) { } +
+        feedRenderer<TopicContinuationDividerItem, ItemFeedAppendFooterBinding>(
+            inflate = ItemFeedAppendFooterBinding::inflate,
+            fullSpan = true,
+            create = { cell ->
+                val footer = cell.binding
+                footer.feedFooterProgress.isVisible = false
+                footer.feedFooterPaused.isVisible = true
+                footer.feedFooterPaused.setText(R.string.corpus_channel_continuation_divider)
+                footer.root.isClickable = false
+            },
+        ) { } +
+        feedViewModel.corpusPagingContinuationRenderer {
+            val loadedCount = feedViewModel.uiState.value.visibleItems.count { it is IllustFeedItem }
+            analytics.corpusFeedAction(
+                scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                action = Analytics.CorpusFeedAction.CONTINUE_PAGING,
+                currentTier = entitlements.currentCorpusUserTier(),
+                method = Analytics.CorpusInteractionMethod.ILLUST,
+                itemCount = loadedCount,
+            )
+        } +
+        rankUpgradeFooterRenderer(analytics, entitlements) {
+            showRankUpgradeSheet(it.route, previewCount = it.previewCount)
+        } +
         feedRenderer<PartialTopicUpdates, ItemFeedAppendFooterBinding>(
             inflate = ItemFeedAppendFooterBinding::inflate,
             fullSpan = true,
@@ -615,19 +866,42 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
                 footer.feedFooterProgress.isVisible = false
                 footer.feedFooterPaused.isVisible = true
                 footer.feedFooterPaused.setText(R.string.corpus_topic_updates_partial)
-                footer.root.setOnClickListener { feedViewModel.refresh() }
+                footer.root.setOnClickListener {
+                    analytics.corpusFeedAction(
+                        scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                        action = Analytics.CorpusFeedAction.PARTIAL_REFRESH,
+                        currentTier = entitlements.currentCorpusUserTier(),
+                        method = Analytics.CorpusInteractionMethod.FOOTER,
+                    )
+                    feedViewModel.refresh()
+                }
             },
         ) { }
 
     override fun onListCommitted(state: FeedUiState) {
         super.onListCommitted(state)
-        if (entitlements.hasAccess(MembershipTier.MAX)) {
+        val previewLimit = activeCorpusPreviewLimit(TemplateRoute.CORPUS_LIBRARY, entitlements)
+        val illustCount = state.visibleItems.count { it is IllustFeedItem }
+        val hasPartial = state.visibleItems.any { it === TopicPartialBannerItem || it === PartialTopicUpdates }
+        feedResultReporter.onStateCommitted(
+            analytics = analytics,
+            scope = Analytics.CorpusScope.TOPIC_UPDATES,
+            submode = Analytics.CorpusSearchSubmode.TOPIC_UPDATES,
+            state = state,
+            contentCount = illustCount,
+            isLocked = false,
+            previewLimit = previewLimit,
+            isIncomplete = hasPartial,
+            currentTier = entitlements.currentCorpusUserTier(),
+        )
+        if (previewLimit == null) {
             feedViewModel.offerCorpusPagingContinuation()
         }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        feedResultReporter.restoreState(savedInstanceState)
         setUpToolbar(binding, feedBinding.feedListView)
         val args = requireArguments()
         val customTitle = args.getString(CorpusTopicNavigation.ARG_TITLE)?.takeIf { it.isNotBlank() }
@@ -653,26 +927,54 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
                     setIcon(R.drawable.ic_setcat_person)
                     setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                     setOnMenuItemClickListener {
+                        analytics.corpusFeedAction(
+                            scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                            action = Analytics.CorpusFeedAction.TOPIC_OPEN_AUTHORS,
+                            currentTier = entitlements.currentCorpusUserTier(),
+                            method = Analytics.CorpusInteractionMethod.TOOLBAR,
+                        )
                         CorpusTopicGate.openAuthors(this@CorpusTopicUpdatesFragment, entitlements, analytics, singleTag)
+                        true
+                    }
+                }
+            }
+            if (CorpusTopicSupport.isAvailable() && cleanTags.isNotEmpty()) {
+                binding.toolbar.menu.add(R.string.corpus_channel_save_from_topic).apply {
+                    setIcon(R.drawable.ic_add_black_24dp)
+                    setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    setOnMenuItemClickListener {
+                        analytics.corpusFeedAction(
+                            scope = Analytics.CorpusScope.TOPIC_UPDATES,
+                            action = Analytics.CorpusFeedAction.SAVE_TOPIC_CHANNEL,
+                            currentTier = entitlements.currentCorpusUserTier(),
+                            method = Analytics.CorpusInteractionMethod.TOOLBAR,
+                            itemCount = cleanTags.size,
+                        )
+                        CorpusChannelEditorSheet.showCreate(
+                            fm = childFragmentManager,
+                            initialTags = cleanTags,
+                            initialName = customTitle,
+                            entry = Analytics.CorpusChannelEntry.TOPIC_UPDATES,
+                        )
                         true
                     }
                 }
                 binding.toolbar.tintMenuIconsWhite()
             }
         }
-        var wasLocked = !entitlements.hasAccess(MembershipTier.MAX)
-        if (wasLocked && savedInstanceState == null) {
-            showRankUpgradeSheet(TemplateRoute.CORPUS_LIBRARY, RankUpgradeSheet.Trigger.TOPIC_ACTION)
-        }
-        observeRankEntitlement(entitlements) { snapshot ->
+        var wasLocked = isRankPreviewGated(TemplateRoute.CORPUS_LIBRARY, entitlements)
+        observeRankEntitlement(entitlements, TemplateRoute.CORPUS_LIBRARY, analytics) { snapshot ->
             val nowLocked = !snapshot.hasRankAccess(MembershipTier.MAX)
-            if (wasLocked && !nowLocked) {
+            if (wasLocked != nowLocked) {
                 feedViewModel.refresh()
-            } else if (wasLocked != nowLocked) {
-                rerenderFeedState()
             }
             wasLocked = nowLocked
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        feedResultReporter.saveState(outState)
     }
 
     companion object {
@@ -687,12 +989,17 @@ class CorpusTopicUpdatesFragment : IllustFeedFragment(R.layout.fragment_toolbar_
             tags: ArrayList<String>,
             title: String? = null,
             subtitle: String? = null,
+            excludeAiOverride: Boolean? = null,
         ) = CorpusTopicUpdatesFragment().apply {
             arguments = bundleOf(
                 CorpusTopicNavigation.TAGS to tags,
                 CorpusTopicNavigation.ARG_TITLE to title,
                 CorpusTopicNavigation.ARG_SUBTITLE to subtitle,
-            )
+            ).apply {
+                if (excludeAiOverride != null) {
+                    putBoolean(CorpusTopicNavigation.ARG_EXCLUDE_AI_OVERRIDE, excludeAiOverride)
+                }
+            }
         }
     }
 }

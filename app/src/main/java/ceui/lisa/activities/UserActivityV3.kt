@@ -68,7 +68,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.text.NumberFormat
+import ceui.pixiv.analytics.Analytics
 import ceui.pixiv.ui.navigation.TemplateRoute
+import ceui.pixiv.ui.prime.CorpusNavigation
+import ceui.pixiv.ui.prime.CorpusTopicSupport
+import ceui.pixiv.ui.prime.currentCorpusUserTier
+import ceui.pixiv.ui.usage.PlanEntitlements
 
 private const val KEY_TAB_KINDS = "user_v3_tab_kinds"
 private const val KEY_USER_INTERACTED_TABS = "user_v3_interacted_tabs"
@@ -118,6 +123,10 @@ class UserActivityV3 : BaseActivity<ActivityUserV3Binding>() {
 
     @Inject lateinit var followingArtistPassiveCache: FollowingArtistPassiveCache
     @Inject lateinit var communityCenter: ceui.pixiv.community.CommunityCenter
+
+    @Inject lateinit var analytics: Analytics
+
+    @Inject lateinit var entitlements: PlanEntitlements
 
     private lateinit var palette: V3Palette
 
@@ -1232,6 +1241,21 @@ class UserActivityV3 : BaseActivity<ActivityUserV3Binding>() {
                 intent.putExtra(Params.USER_ID, data.user.id)
                 intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.RELATED_USERS.key)
                 startActivity(intent)
+            }
+            if (CorpusTopicSupport.isAvailable() && data.user.id > 0L) {
+                item(getString(R.string.corpus_artist_works_menu_entry)) {
+                    analytics.corpusEntry(
+                        entry = Analytics.CorpusEntry.USER_PROFILE_MENU,
+                        scope = Analytics.CorpusScope.ARTIST_WORKS,
+                        currentTier = entitlements.currentCorpusUserTier(),
+                    )
+                    CorpusNavigation.openArtistWorks(
+                        context = this@UserActivityV3,
+                        artistId = data.user.id,
+                        artistName = data.user.name,
+                        artistAvatarUrl = data.user.profile_image_urls?.medium,
+                    )
+                }
             }
             if (hasIllust && hasManga) {
                 submenu(getString(R.string.bulk_user_menu_download_all_grouped)) {

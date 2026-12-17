@@ -97,6 +97,7 @@ import ceui.pixiv.ui.prime.CorpusTopicUpdatesFragment
 import ceui.pixiv.ui.prime.CorpusWorkKind
 import ceui.pixiv.ui.prime.PrimeTagDetailFragment
 import ceui.pixiv.ui.prime.PrimeTagsFragment
+import ceui.pixiv.ui.publish.PublishIllustFragment
 import ceui.pixiv.ui.recommend.AI_ONLY
 import ceui.pixiv.ui.recommend.ArtistRankFeedFragment
 import ceui.pixiv.ui.recommend.BookmarkRankFragment
@@ -691,7 +692,9 @@ object TemplateRouteFactory {
             TemplateRoute.INFO_CATEGORY -> InfoCategoryListFragment()
             TemplateRoute.SNAPSHOT_MANAGER -> SnapshotManagerFragment()
             TemplateRoute.SNAPSHOT_BACKFILL -> SnapshotBackfillFragment()
+            TemplateRoute.PUBLISH_ILLUST -> PublishIllustFragment()
             TemplateRoute.DB_STALL_RECORDS -> ceui.pixiv.db.DbStallRecordsFragment()
+            TemplateRoute.DEVELOPER_BADGE -> ceui.pixiv.ui.developer.DeveloperBadgeFragment()
             TemplateRoute.SNAPSHOT_VIEW ->
                 ArtworkV3Fragment.newInstanceSnapshot(
                     intent.requireString(SnapshotManagerFragment.ARG_SNAPSHOT_ID),

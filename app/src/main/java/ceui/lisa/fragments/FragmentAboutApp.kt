@@ -45,12 +45,13 @@ class FragmentAboutApp : BaseLazyFragment<FragmentAboutBinding>() {
 
         if (BuildConfig.IS_LITE) {
             // lite 版没有更新/版本历史两行，版本行独立成单行圆角卡
-            baseBind.versionRela.setBackgroundResource(WitRowStyle.rowBackground(0, 1))
+            baseBind.appVersion.setBackgroundResource(WitRowStyle.rowBackground(0, 1))
         }
         val palette = V3Palette.from(mContext)
         val iconCircle = ColorUtils.blendARGB(
             palette.cardFill, palette.primary, if (palette.isDark) 0.16f else 0.14f
         )
+        (baseBind.developerBadgeIconWrap.background.mutate() as? GradientDrawable)?.setColor(iconCircle)
         (baseBind.githubIconWrap.background.mutate() as? GradientDrawable)?.setColor(iconCircle)
         SettingsCatalog.applyThemedRowBg(baseBind.parentLinear)
 
@@ -186,6 +187,13 @@ class FragmentAboutApp : BaseLazyFragment<FragmentAboutBinding>() {
         }
 
         run {
+            val openDeveloperBadge = View.OnClickListener {
+                val intent = Intent(mContext, TemplateActivity::class.java)
+                intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.DEVELOPER_BADGE.key)
+                startActivity(intent)
+            }
+            baseBind.aboutAppIcon.setOnClickListener(openDeveloperBadge)
+            baseBind.developerBadge.setOnClickListener(openDeveloperBadge)
             baseBind.projectWebsite.setOnClickListener {
                 WebLinkHelper.openUrl(requireContext(), "https://github.com/CeuiLiSA/Pixiv-Shaft")
             }

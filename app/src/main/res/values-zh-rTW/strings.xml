@@ -207,6 +207,8 @@
     <string name="secure_dns_h3_timeout_title">H3 逾時時間</string>
     <string name="secure_dns_h3_timeout_decrease">減少 H3 逾時時間</string>
     <string name="secure_dns_h3_timeout_increase">增加 H3 逾時時間</string>
+    <string name="secure_dns_concurrent_title">DoH 並行查詢</string>
+    <string name="secure_dns_concurrent_hint">預設開啟；並行查詢所有已啟用端點並取最快的有效回應；內建的 cloudflare（cloudflare-dns.com）由系統解析，如果不是預期的 Cloudflare IP，將使用內建的目標 IP 進行嘗試；如果設定有偏好 IP，將略過系統解析直接使用；如果關閉並行，將按列表順序逐個端點嘗試</string>
     <string name="show_original_image">圖片詳情展示原圖</string>
     <string name="delete_star_illust">動態過濾已收藏</string>
     <string name="filter_bookmarked_title">過濾已收藏</string>
@@ -2587,6 +2589,14 @@
     <string name="network_test_path_cronet">直連 Cronet/QUIC</string>
     <string name="network_test_path_fakeip">標準 TLS · 代理接管（fake-ip）</string>
     <string name="network_test_path_cronet_bypass">直連 Cronet/QUIC（繞過本機 DNS）</string>
+    <string name="network_test_path_cronet_alpn">直連 Cronet（僅 %1$s）</string>
+    <string name="network_test_path_cronet_alpn_bypass">直連 Cronet（僅 %1$s，繞過本機 DNS）</string>
+    <string name="cronet_alpn_title">Cronet 全域 ALPN</string>
+    <string name="cronet_alpn_desc">設定 Pixiv 直連與邊緣節點探測所用的 HTTP 協定，重新啟動 App 後生效。</string>
+    <string name="cronet_alpn_auto">自動</string>
+    <string name="cronet_image_read_log_title">Cronet 圖片串流讀取記錄</string>
+    <string name="cronet_image_read_log_desc">記錄新圖片請求的每次讀取、接收資料與串流結尾（EOF）的時間。</string>
+    <string name="cronet_alpn_choice_hint">自動模式由 Cronet 協商協定。指定協定後，若協商結果為其他協定，連線會回報失敗。</string>
 
     <!-- CDN 命中節點（僅官方 app-api.pixiv.net；位於握手之後的附加請求，失敗不代表連線性） -->
     <string name="network_test_trace_step">CDN 命中節點 · 目前位置 -> 節點</string>
@@ -3046,6 +3056,8 @@
     <string name="local_novel_clear_confirm_msg">只會移除已選的書庫資料夾，本機 txt 檔案不會被刪除。</string>
     <string name="image_host_title">圖片加速代理</string>
     <string name="image_host_recommendation">使用自備代理或在中國大陸以外時，建議選擇「%1$s」。</string>
+    <string name="image_edge_route_notice_title">圖片加速目標可能已變更</string>
+    <string name="image_edge_route_notice_message">外部工具可能修改了圖片加速代理的目標。目前的實際目標可能是 Pixiv 官方（i.pximg.net）。</string>
     <string name="image_host_pixiv_official">Pixiv 官方 (i.pximg.net)</string>
     <string name="image_host_pixiv_cat">pixiv.cat 反代</string>
     <string name="image_host_pixiv_re">pixiv.re 反代 (中國大陸推薦)</string>

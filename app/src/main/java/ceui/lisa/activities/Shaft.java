@@ -68,6 +68,7 @@ public class Shaft extends Application implements ServicesProvider {
     protected NetWorkStateReceiver netWorkStateReceiver;
     @Inject NetworkStateManager networkStateManager;
     private OkHttpClient mOkHttpClient;
+    private OkHttpClient imageLoadingOkHttpClient;
     /**
      * 图片 / 下载进度的订阅表，挂在 {@link #getOkHttpClient()} 的 network interceptor 上。
      * 进程内只此一份：拦截器装在哪个 client 上，订阅就得去同一个实例（见 GlideImageFetcher）。
@@ -113,6 +114,8 @@ public class Shaft extends Application implements ServicesProvider {
     @Inject ceui.lisa.update.ApkDownloadManager apkDownloadManager;
     @Inject ceui.pixiv.analytics.Analytics analytics;
     @Inject ceui.lisa.http.CfPreferredEdgeController cfPreferredEdgeController;
+    @Inject ceui.lisa.http.CfEdgeDiscovery cfEdgeDiscovery;
+    @Inject ceui.lisa.http.ImageEdgeRouteNotice imageEdgeRouteNotice;
     @Inject ceui.pixiv.db.DbStallRecordStore dbStallRecordStore;
     @Inject ceui.pixiv.db.DbStallBanner dbStallBanner;
 
@@ -853,6 +856,7 @@ public class Shaft extends Application implements ServicesProvider {
             // 冷启动时首个 onResume 早于 banner 系统就绪，那条「更新包已下好」的
             // 提示会在 onResume 里被跳过；这里补一次，免得它一直欠到用户下次切页。
             apkDownloadManager.onBannerReady();
+            if (imageEdgeRouteNotice != null) imageEdgeRouteNotice.onBannerReady();
         });
 
         // 网络变化时停掉下载队列。CONNECTIVITY_ACTION 只与下载有关，首帧不需要。
@@ -1015,10 +1019,42 @@ public class Shaft extends Application implements ServicesProvider {
         return mOkHttpClient;
     }
 
+    public synchronized OkHttpClient getImageLoadingOkHttpClient() {
+        OkHttpClient base = getOkHttpClient();
+        if (!sSettings.isDirectConnect() || !ceui.lisa.http.ImageHostManager.INSTANCE.isCloudflareEdgeMode()) {
+            return base;
+        }
+        if (imageLoadingOkHttpClient == null) {
+            OkHttpClient.Builder builder = base.newBuilder();
+            ceui.lisa.http.CronetInterceptor.installOnImageLoading(builder, this);
+            imageLoadingOkHttpClient = builder.build();
+        }
+        return imageLoadingOkHttpClient;
+    }
+
     /** 见 {@link #downloadProgress}。要在 {@link #getOkHttpClient()} 那条 client 上发的请求才有进度。 */
     public ProgressTracker getDownloadProgress() {
         return downloadProgress;
     }
+
+    public void trackApiActivity(OkHttpClient.Builder builder) {
+        if (cfEdgeDiscovery != null) {
+            cfEdgeDiscovery.track(builder, true);
+        }
+    }
+
+    public void observeImageEdgeDisplay(com.bumptech.glide.GlideBuilder builder) {
+        if (imageEdgeRouteNotice == null || sSettings == null || sSettings.isDirectConnect()
+                || !ceui.lisa.http.ImageHostManager.INSTANCE.isCloudflareEdgeMode()) return;
+        builder.addGlobalRequestListener(imageEdgeRouteNotice.displayListener(
+                this::getOkHttpClient,
+                () -> cfEdgeDiscovery != null && cfEdgeDiscovery.hasActiveTraffic()));
+    }
+
+    private static final int MAX_IDLE_IMAGE_CONNECTIONS = Settings.MAX_CONCURRENT_DOWNLOADS;
+    private static final int MAX_IMAGE_REQUESTS = 128;
+    private static final int MAX_IMAGE_REQUESTS_PER_HOST = Settings.MAX_CONCURRENT_DOWNLOADS;
+    private static final long IMAGE_CONNECTION_KEEP_ALIVE_MINUTES = 30L;
 
     private OkHttpClient buildOkHttpClient() {
         // 退回 H1.1 后同款 AIOOBE 仍在线上复现（栈里已经是 Http1ExchangeCodec.writeRequest），
@@ -1028,9 +1064,25 @@ public class Shaft extends Application implements ServicesProvider {
         // 必须是 network interceptor，且要挂在最外层才能连进度追踪自己的 body 包装一起盖住
         // ——ProgressTracker.install() 内部就是 addNetworkInterceptor，所以得先加自己再交给它。
         // 下载(Manager)、ugoira 由本 client newBuilder() 派生，自动继承；聊天 WebSocket 是独立 client，不在内。
+        // Glide 缩略图、原图加载(ResumableOkHttpFetcher)与下载共享同一个 32 槽连接池，
+        // 避免列表滑完点进详情时第一张原图遇到空池被迫冷握手；同时放宽 Dispatcher 的
+        // maxRequestsPerHost（OkHttp 默认仅 5），与高并发下载上限保持一致。
+        okhttp3.Dispatcher imageDispatcher = new okhttp3.Dispatcher();
+        imageDispatcher.setMaxRequests(MAX_IMAGE_REQUESTS);
+        imageDispatcher.setMaxRequestsPerHost(MAX_IMAGE_REQUESTS_PER_HOST);
         OkHttpClient.Builder glideBuilder = downloadProgress.install(
                 new OkHttpClient.Builder()
+                        .dispatcher(imageDispatcher)
+                        .connectionPool(new okhttp3.ConnectionPool(
+                                MAX_IDLE_IMAGE_CONNECTIONS,
+                                IMAGE_CONNECTION_KEEP_ALIVE_MINUTES,
+                                java.util.concurrent.TimeUnit.MINUTES))
                         .addNetworkInterceptor(new ceui.lisa.http.BufferCorruptionGuardInterceptor()));
+        if (cfEdgeDiscovery != null) {
+            cfEdgeDiscovery.track(glideBuilder, false);
+        } else {
+            glideBuilder.eventListener(ceui.pixiv.download.ImageRangeRequestTiming.LISTENER);
+        }
         // 图片客户端一律强制 HTTP/1.1。Glide 加载缩略图网格会在单条 H2 连接上并发开大量
         // stream，okhttp 的 Http2Writer 共享帧缓冲在这种高并发下会被写坏，抛出
         // ArrayIndexOutOfBoundsException(okio checkOffsetAndCount / AsyncTimeout.write)导致崩溃。
@@ -1046,12 +1098,15 @@ public class Shaft extends Application implements ServicesProvider {
         // 原始 i.pximg.net 有效，会打死 pixiv.cat / 自定义反代。所以非 PIXIV 模式下
         // 图片客户端退回系统 DNS + 标准 TLS。API 客户端(Retro/Client 的 Cronet 直连)
         // 与本客户端相互独立，不受影响。
-        if (sSettings.isDirectConnect()
-                && !ceui.lisa.http.ImageHostManager.INSTANCE.requiresStandardClient()) {
-            // 图片走 https://i.pximg.net 原始 URL，在 OkHttp 层面：
-            // 1. 自定义 DNS 绕过 DNS 污染
-            // 2. 无 SNI 的 TLS 绕过 GFW（图片服务器不要求 SNI）
-            // 3. HTTP/1.1 已在上面统一强制（既避免 H2 写坏崩溃，也避免 H2 复用连接被 GFW 整体干扰）
+        if (ceui.lisa.http.ImageHostManager.INSTANCE.isCloudflareEdgeMode()) {
+            // 图片固定走边缘地址。显式代理仍由 OkHttp 按系统设置处理。
+            if (sSettings.isDirectConnect()) {
+                glideBuilder.dns(ceui.lisa.http.CfPreferredDns.cloudflareImageEdgeDns());
+            } else {
+                glideBuilder.dns(ceui.lisa.http.CfPreferredDns.cloudflareImageEdgeDns(okhttp3.Dns.SYSTEM));
+            }
+        } else if (sSettings.isDirectConnect() && !ceui.lisa.http.ImageHostManager.INSTANCE.requiresStandardClient()) {
+            // 官方源保持 HTTP/1.1，使用自定义 DNS 和无 SNI 的 TLS。
             try {
                 ceui.lisa.http.TrustAllCertManager trustManager = new ceui.lisa.http.TrustAllCertManager();
                 glideBuilder.sslSocketFactory(new ceui.lisa.http.RubySSLSocketFactory(), trustManager);
@@ -1061,7 +1116,6 @@ public class Shaft extends Application implements ServicesProvider {
             }
             glideBuilder.dns(ceui.lisa.http.HttpDns.getInstance());
             glideBuilder.connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS);
-            // 读超时不再在这里硬编码：已按「网络设置 → 图片读超时」在 if 外统一设置(直连默认 30s)。
         }
         return glideBuilder.build();
     }

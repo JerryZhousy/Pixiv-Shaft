@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
+import ceui.lisa.http.DohEndpointConfig;
 import ceui.lisa.http.DohEndpointItem;
 
 import ceui.lisa.helper.NavigationLocationHelper;
@@ -279,23 +280,24 @@ public class Settings {
     //安全 DNS（DoH）自定义/排序列表；null 表示沿用默认内置列表
     private List<DohEndpointItem> dohEndpoints = null;
 
-    //安全 DNS（DoH）已启用的 ALPN 协议优先级顺序；null 表示默认仅启用 http/1.1
-    private List<String> dohAlpnOrder = null;
+    // 旧版全局设置，仅用于给缺少 H3 超时值的已有端点赋初值。
+    @SerializedName("dohH3TimeoutMs")
+    private Integer legacyDohH3TimeoutMs;
 
-    // 旧版曾不允许禁用 ALPN，升级后一次性将已保存的 ALPN 恢复为仅启用 http/1.1
-    private boolean dohAlpnDefaultHttp1Migrated = false;
+    //DoH 并发查询所有已启用端点：true 取最快有效响应，false 按列表顺序串行
+    private boolean dohConcurrentEnabled = true;
 
-    //DoH H3（QUIC）超时时间（毫秒）
-    private int dohH3TimeoutMs = 3500;
+    //直连模式下是否尝试为 Cronet 启用 ECH（默认开启）
+    private boolean tryEch = true;
 
-    //直连模式下是否尝试为 Cronet 启用 ECH（默认关闭）
-    private boolean tryEch = false;
+    private String cronetAlpnMode = "auto";
+    private volatile boolean cronetImageReadLogEnabled;
 
     private boolean relatedIllustNoLimit = true;
 
-    //图片加速代理（issue #865）。imageHostMode: 0=Pixiv 官方 1=pixiv.cat 2=pixiv.re 3=pixiv.nl 4=自定义反代；
+    //图片加速代理（issue #865）。imageHostMode: 0=Pixiv 官方 1=pixiv.cat 2=pixiv.re 3=pixiv.nl 4=自定义反代 5=Pixiv 官方（Cloudflare CDN）。
     //customImageHost: 自定义反代地址前缀（如 https://your.proxy）。旧的 usePixivCat 布尔从未接线，已移除。
-    private int imageHostMode = 0;
+    private int imageHostMode = ceui.lisa.http.ImageHostManager.Mode.PIXIV_CF.ordinal();
     private String customImageHost = "";
 
     //App API 代理（PxveAPI 风格）。appApiProxy: 代理根地址（需 https:// 前缀）；**地址非空即启用**，
@@ -1205,21 +1207,20 @@ public class Settings {
         this.dohEndpoints = dohEndpoints == null ? null : new ArrayList<>(dohEndpoints);
     }
 
-    public List<String> getDohAlpnOrder() {
-        return dohAlpnOrder;
+    public static void migrateLegacyDohH3Timeout(Settings settings) {
+        if (settings == null || settings.legacyDohH3TimeoutMs == null) {
+            return;
+        }
+        settings.dohEndpoints = DohEndpointConfig.normalize(settings.dohEndpoints, settings.legacyDohH3TimeoutMs);
+        settings.legacyDohH3TimeoutMs = null;
     }
 
-    public void setDohAlpnOrder(List<String> dohAlpnOrder) {
-        this.dohAlpnOrder = dohAlpnOrder == null ? null : new ArrayList<>(dohAlpnOrder);
-        this.dohAlpnDefaultHttp1Migrated = true;
+    public boolean isDohConcurrentEnabled() {
+        return dohConcurrentEnabled;
     }
 
-    public int getDohH3TimeoutMs() {
-        return dohH3TimeoutMs;
-    }
-
-    public void setDohH3TimeoutMs(int dohH3TimeoutMs) {
-        this.dohH3TimeoutMs = dohH3TimeoutMs;
+    public void setDohConcurrentEnabled(boolean dohConcurrentEnabled) {
+        this.dohConcurrentEnabled = dohConcurrentEnabled;
     }
 
     public boolean isTryEch() {
@@ -1228,6 +1229,22 @@ public class Settings {
 
     public void setTryEch(boolean tryEch) {
         this.tryEch = tryEch;
+    }
+
+    public String getCronetAlpnMode() {
+        return cronetAlpnMode;
+    }
+
+    public void setCronetAlpnMode(String cronetAlpnMode) {
+        this.cronetAlpnMode = cronetAlpnMode;
+    }
+
+    public boolean isCronetImageReadLogEnabled() {
+        return cronetImageReadLogEnabled;
+    }
+
+    public void setCronetImageReadLogEnabled(boolean cronetImageReadLogEnabled) {
+        this.cronetImageReadLogEnabled = cronetImageReadLogEnabled;
     }
 
     public boolean isMainViewR18() {
@@ -1750,16 +1767,19 @@ public class Settings {
         this.downloadLimitType = downloadLimitType;
     }
 
-    /** clamp 到 [1,5]；老用户/损坏配置（值为 0 / 负数 / 大于 5）都按 1 处理 */
+    /** 并发图片下载上限；默认仍为 1（串行），高并发用于对冲单连接限速场景。 */
+    public static final int MAX_CONCURRENT_DOWNLOADS = 32;
+
+    /** clamp 到 [1, MAX_CONCURRENT_DOWNLOADS]；老用户/损坏配置（值为 0 / 负数）按 1 处理 */
     public int getMaxConcurrentDownloads() {
         if (maxConcurrentDownloads < 1) return 1;
-        if (maxConcurrentDownloads > 5) return 5;
+        if (maxConcurrentDownloads > MAX_CONCURRENT_DOWNLOADS) return MAX_CONCURRENT_DOWNLOADS;
         return maxConcurrentDownloads;
     }
 
     public void setMaxConcurrentDownloads(int n) {
         if (n < 1) n = 1;
-        if (n > 5) n = 5;
+        if (n > MAX_CONCURRENT_DOWNLOADS) n = MAX_CONCURRENT_DOWNLOADS;
         this.maxConcurrentDownloads = n;
     }
 
@@ -2410,18 +2430,6 @@ public class Settings {
             }
         }
         settings.toastDownloadResult = settings.getMutedDownloadToasts().isEmpty();
-    }
-
-    /**
-     * 旧版升级一次性迁移：此前 ALPN 不允许禁用，所有用户默认/保存了全量回退顺序。
-     * 升级上来一并恢复为仅启用 {@code http/1.1}；之后用户在新版中自行勾选的顺序不再被覆盖。
-     */
-    public static void migrateLegacyDohAlpnOrder(Settings settings) {
-        if (settings == null || settings.dohAlpnDefaultHttp1Migrated) {
-            return;
-        }
-        settings.dohAlpnDefaultHttp1Migrated = true;
-        settings.dohAlpnOrder = new ArrayList<>(java.util.Collections.singletonList("http/1.1"));
     }
 
     // 插画V3详情页：下载按钮是否在左（true=左下载右收藏，false=左收藏右下载）

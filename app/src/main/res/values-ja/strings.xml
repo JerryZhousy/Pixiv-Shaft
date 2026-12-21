@@ -207,6 +207,8 @@
     <string name="secure_dns_h3_timeout_title">H3 タイムアウト</string>
     <string name="secure_dns_h3_timeout_decrease">H3 タイムアウトを減らす</string>
     <string name="secure_dns_h3_timeout_increase">H3 タイムアウトを増やす</string>
+    <string name="secure_dns_concurrent_title">DoH 並列クエリ</string>
+    <string name="secure_dns_concurrent_hint">既定で有効；有効なすべてのエンドポイントを並列に問い合わせ、最速の有効な応答を使用します。組み込みの cloudflare（cloudflare-dns.com）はシステム DNS で解決し、想定される Cloudflare IP でない場合は組み込みのターゲット IP で試行します。優先 IP が設定されている場合はシステム DNS をスキップして直接使用します。並列クエリを無効にすると、リスト順にエンドポイントを順番に試行します</string>
     <string name="show_original_image">オリジナルの画質で表示</string>
     <string name="delete_star_illust">フォロー新着でブックマーク済みの作品を非表示</string>
     <string name="filter_bookmarked_title">ブックマーク済みを除外</string>
@@ -2574,6 +2576,14 @@
     <string name="network_test_path_cronet">直続 Cronet/QUIC</string>
     <string name="network_test_path_fakeip">標準 TLS · プロキシ接管（fake-ip）</string>
     <string name="network_test_path_cronet_bypass">直続 Cronet/QUIC（ローカル DNS 迂回）</string>
+    <string name="network_test_path_cronet_alpn">Cronet で直接接続（%1$s のみ）</string>
+    <string name="network_test_path_cronet_alpn_bypass">Cronet で直接接続（%1$s のみ、ローカル DNS を迂回）</string>
+    <string name="cronet_alpn_title">Cronet のグローバル ALPN</string>
+    <string name="cronet_alpn_desc">Pixiv への直接接続とエッジノードのテストに使う HTTP プロトコルです。アプリの再起動後に適用されます。</string>
+    <string name="cronet_alpn_auto">自動</string>
+    <string name="cronet_image_read_log_title">Cronet 画像読み取りログ</string>
+    <string name="cronet_image_read_log_desc">新しい画像リクエストごとに、各読み取り、データ受信、ストリーム終端（EOF）の時刻を記録します。</string>
+    <string name="cronet_alpn_choice_hint">自動では Cronet がプロトコルをネゴシエーションします。プロトコルを指定した場合、別のプロトコルが選ばれた接続は失敗として報告されます。</string>
 
     <!-- CDN 接続ノード（公式 app-api.pixiv.net のみ。ハンドシェイク後の追加リクエストで、失敗は参考にならない） -->
     <string name="network_test_trace_step">CDN 接続ノード · 現在地 -> ノード</string>
@@ -3033,6 +3043,8 @@
     <string name="local_novel_clear_confirm_msg">選択した書庫フォルダの登録を解除するだけです。ローカルの txt ファイルは削除されません。</string>
     <string name="image_host_title">画像プロキシ</string>
     <string name="image_host_recommendation">ご自身のプロキシを使用している場合や中国本土以外からアクセスする場合は、「%1$s」をおすすめします。</string>
+    <string name="image_edge_route_notice_title">画像の接続先が変わった可能性があります</string>
+    <string name="image_edge_route_notice_message">外部ツールが画像プロキシの接続先を変更し、Pixiv 公式サーバー（i.pximg.net）に接続している可能性があります。</string>
     <string name="image_host_pixiv_official">Pixiv 公式 (i.pximg.net)</string>
     <string name="image_host_pixiv_cat">pixiv.cat プロキシ</string>
     <string name="image_host_pixiv_re">pixiv.re プロキシ</string>

@@ -1,5 +1,8 @@
 package ceui.lisa.http
 
+import android.app.Application
+import ceui.lisa.activities.Shaft
+import ceui.lisa.utils.Settings
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.Callable
@@ -7,13 +10,134 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import timber.log.Timber
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class HttpDnsTest {
+
+    @Test
+    fun `Cloudflare images use edge addresses without querying or consuming image DNS`() {
+        val hostname = "i.pximg.net"
+        val calls = AtomicInteger()
+        val origin = listOf(InetAddress.getByName("210.140.139.134"))
+        val dns = HttpDns(
+            {
+                calls.incrementAndGet()
+                origin
+            },
+            { 1_000_000L },
+            false,
+        )
+        val previousSettings = Shaft.sSettings
+        val previousMode = ImageHostManager.getMode()
+        Shaft.sSettings = Settings().apply {
+            setDirectConnect(true)
+            setUseSecureDns(true)
+        }
+        try {
+            ImageHostManager.setMode(ImageHostManager.Mode.PIXIV)
+            assertEquals(origin, dns.lookup(hostname))
+
+            ImageHostManager.setMode(ImageHostManager.Mode.PIXIV_CF)
+            val edge = CfPreferredDns.cloudflareImageEdgeDns().lookup(hostname)
+            assertTrue(edge.isNotEmpty())
+            assertEquals(edge, dns.lookup(hostname))
+            assertEquals(edge, dns.lookup("I.PXIMG.NET"))
+            assertEquals(edge, IPv4OnlyDns.lookup(hostname))
+            assertEquals(edge, CfPreferredDns.lookup(hostname))
+            assertNull(dns.resolveForCurrentCache(hostname))
+            assertEquals(1, calls.get())
+
+            ImageHostManager.setMode(ImageHostManager.Mode.PIXIV)
+            assertEquals(origin, dns.lookup(hostname))
+            assertEquals(1, calls.get())
+        } finally {
+            Shaft.sSettings = previousSettings
+            ImageHostManager.setMode(previousMode)
+        }
+    }
+
+    @Test
+    fun `non-direct Cloudflare client pins image DNS without changing the general resolver`() {
+        val previousSettings = Shaft.sSettings
+        val previousMode = ImageHostManager.getMode()
+        Shaft.sSettings = Settings().apply {
+            setDirectConnect(false)
+            setUseSecureDns(true)
+        }
+        try {
+            ImageHostManager.setMode(ImageHostManager.Mode.PIXIV_CF)
+            assertFalse(CfPreferredDns.bypassImageDns("i.pximg.net"))
+            assertFalse(CfPreferredDns.isCfHost("i.pximg.net"))
+            val origin = listOf(InetAddress.getByName("210.140.139.134"))
+            val fallbackQueries = mutableListOf<String>()
+            val imageDns = CfPreferredDns.cloudflareImageEdgeDns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        fallbackQueries += hostname
+                        return origin
+                    }
+                },
+            )
+            val edges = imageDns.lookup("i.pximg.net")
+            assertTrue(edges.isNotEmpty())
+            assertTrue(edges.all { CloudflareIpv4Ranges.isCloudflareIpv4(it.hostAddress) })
+            assertEquals(origin, imageDns.lookup("proxy.example"))
+            assertEquals(listOf("proxy.example"), fallbackQueries)
+        } finally {
+            Shaft.sSettings = previousSettings
+            ImageHostManager.setMode(previousMode)
+        }
+    }
+
+    @Test
+    fun `lookup logs live DoH query and subsequent cache hit separately`() {
+        val host = "i.pximg.net"
+        val expected = listOf(InetAddress.getByName("210.140.139.134"))
+        val calls = AtomicInteger()
+        val dns = HttpDns(
+            {
+                calls.incrementAndGet()
+                expected
+            },
+            { 1_000_000L },
+            false,
+        )
+        val messages = mutableListOf<String>()
+        val tree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                messages.add(message)
+            }
+        }
+        val previousSettings = Shaft.sSettings
+        Shaft.sSettings = Settings().apply {
+            setDirectConnect(true)
+            setUseSecureDns(true)
+        }
+        Timber.plant(tree)
+        try {
+            assertEquals(expected, dns.lookup(host))
+            assertEquals(expected, dns.lookup(host))
+            assertEquals(1, calls.get())
+            val lookups = messages.filter { it.startsWith("HttpDns lookup $host → ") }
+            assertEquals(2, lookups.size)
+            assertTrue(lookups[0].contains("→ DoH live-query "))
+            assertTrue(lookups[1].contains("→ DoH cache-hit "))
+        } finally {
+            Timber.uproot(tree)
+            Shaft.sSettings = previousSettings
+        }
+    }
 
     @Test
     fun `concurrent lookups for same host share single in-flight DoH request`() {

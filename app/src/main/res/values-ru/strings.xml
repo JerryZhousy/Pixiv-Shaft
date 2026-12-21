@@ -207,6 +207,8 @@
     <string name="secure_dns_h3_timeout_title">Тайм-аут H3</string>
     <string name="secure_dns_h3_timeout_decrease">Уменьшить тайм-аут H3</string>
     <string name="secure_dns_h3_timeout_increase">Увеличить тайм-аут H3</string>
+    <string name="secure_dns_concurrent_title">Параллельные запросы DoH</string>
+    <string name="secure_dns_concurrent_hint">Включено по умолчанию; параллельный опрос всех активных эндпоинтов с выбором самого быстрого корректного ответа; встроенный cloudflare (cloudflare-dns.com) разрешается системным DNS, а если это не ожидаемый IP Cloudflare, выполняется попытка через встроенный целевой IP; если задан предпочтительный IP, системный DNS пропускается и используется он; при отключённом параллельном режиме эндпоинты перебираются по порядку списка</string>
     <string name="show_original_image">Использовать оригинал изображения</string>
     <string name="delete_star_illust">Скрывать произведения из закладок в ленте подписок</string>
     <string name="filter_bookmarked_title">Скрывать работы из закладок</string>
@@ -2592,6 +2594,14 @@
     <string name="network_test_path_cronet">Прямое Cronet/QUIC</string>
     <string name="network_test_path_fakeip">Стандартный TLS · через прокси (fake-ip)</string>
     <string name="network_test_path_cronet_bypass">Прямое Cronet/QUIC (обход локального DNS)</string>
+    <string name="network_test_path_cronet_alpn">Прямое подключение через Cronet (только %1$s)</string>
+    <string name="network_test_path_cronet_alpn_bypass">Прямое подключение через Cronet (только %1$s, в обход локального DNS)</string>
+    <string name="cronet_alpn_title">Глобальный ALPN Cronet</string>
+    <string name="cronet_alpn_desc">Протокол HTTP для прямых подключений к Pixiv и проверок пограничных узлов. Применяется после перезапуска.</string>
+    <string name="cronet_alpn_auto">Авто</string>
+    <string name="cronet_image_read_log_title">Журнал чтения изображений Cronet</string>
+    <string name="cronet_image_read_log_desc">Записывает время каждого чтения, получения данных и достижения конца потока (EOF) для новых запросов изображений.</string>
+    <string name="cronet_alpn_choice_hint">В автоматическом режиме протокол согласует Cronet. Если задан конкретный протокол, согласование другого протокола считается ошибкой.</string>
 
     <!-- Узел CDN (только официальный app-api.pixiv.net; доп. запрос после рукопожатия, сбой ничего не означает) -->
     <string name="network_test_trace_step">Узел CDN · текущее положение -> узел</string>
@@ -3048,6 +3058,8 @@
     <string name="local_novel_clear_confirm_msg">Будет удалена только выбранная папка библиотеки. Ваши локальные .txt-файлы не будут удалены.</string>
     <string name="image_host_title">Прокси изображений</string>
     <string name="image_host_recommendation">Если вы используете свой прокси или находитесь за пределами материкового Китая, рекомендуем выбрать «%1$s».</string>
+    <string name="image_edge_route_notice_title">Возможно, изменился маршрут загрузки изображений</string>
+    <string name="image_edge_route_notice_message">Сторонний инструмент мог изменить адрес назначения прокси. Изображения могут загружаться с официального сервера Pixiv (i.pximg.net).</string>
     <string name="image_host_pixiv_official">Официальный Pixiv (i.pximg.net)</string>
     <string name="image_host_pixiv_cat">Прокси pixiv.cat</string>
     <string name="image_host_pixiv_re">Прокси pixiv.re (материковый Китай)</string>

@@ -44,6 +44,9 @@ public class GlideConfiguration extends AppGlideModule {
         ImageCacheQuotaState.markApplied(limitMb);
         builder.setDiskCache(new InternalCacheDiskCacheFactory(
                 context, ImageCacheQuota.maxBytesForLimit(limitMb)));
+        if (context.getApplicationContext() instanceof Shaft) {
+            ((Shaft) context.getApplicationContext()).observeImageEdgeDisplay(builder);
+        }
     }
 
     @Override
@@ -57,7 +60,9 @@ public class GlideConfiguration extends AppGlideModule {
                 GlideUrl.class,
                 InputStream.class,
                 new LeakSafeOkHttpUrlLoader.Factory(
-                        GlideFirstPartyMediaRouter.create(application.getOkHttpClient())));
+                        GlideFirstPartyMediaRouter.create(
+                                PixivImageConnectionLog.forGlide(application.getImageLoadingOkHttpClient())),
+                        application.getDownloadProgress()));
         //「离线快照」的 shaftsnap:// 走本地文件。必须 prepend 到网络 loader 之前:
         //Glide 按注册顺序问 handles(),而 LeakSafeOkHttpUrlLoader.handles() 恒为 true,谁在前谁接管。
         //也必须放在上面那行 replace 之后 —— replace 会先清掉该 (GlideUrl, InputStream) 下已注册的全部条目。

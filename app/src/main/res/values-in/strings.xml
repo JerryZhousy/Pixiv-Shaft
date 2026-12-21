@@ -205,6 +205,8 @@
     <string name="secure_dns_h3_timeout_title">Batas waktu H3</string>
     <string name="secure_dns_h3_timeout_decrease">Kurangi batas waktu H3</string>
     <string name="secure_dns_h3_timeout_increase">Tambah batas waktu H3</string>
+    <string name="secure_dns_concurrent_title">Kueri DoH bersamaan</string>
+    <string name="secure_dns_concurrent_hint">Aktif secara default; kueri semua endpoint yang aktif secara bersamaan dan ambil respons valid tercepat; cloudflare bawaan (cloudflare-dns.com) di-resolve oleh DNS sistem, jika bukan IP Cloudflare yang diharapkan akan mencoba IP target bawaan; jika ada IP pilihan yang diatur, DNS sistem dilewati dan langsung digunakan; jika kueri bersamaan dimatikan, endpoint dicoba satu per satu sesuai urutan daftar</string>
     <string name="show_original_image">Tampilkan gambar asli di detail gambar</string>
     <string name="delete_star_illust">Feed: sembunyikan yang sudah di-bookmark</string>
     <string name="filter_bookmarked_title">Sembunyikan yang sudah di-bookmark</string>
@@ -2617,6 +2619,14 @@
     <string name="network_test_path_cronet">Langsung Cronet/QUIC</string>
     <string name="network_test_path_fakeip">TLS standar · diambil alih proxy (fake-ip)</string>
     <string name="network_test_path_cronet_bypass">Langsung Cronet/QUIC (melewati DNS perangkat)</string>
+    <string name="network_test_path_cronet_alpn">Cronet langsung (hanya %1$s)</string>
+    <string name="network_test_path_cronet_alpn_bypass">Cronet langsung (hanya %1$s, melewati DNS perangkat)</string>
+    <string name="cronet_alpn_title">ALPN global Cronet</string>
+    <string name="cronet_alpn_desc">Protokol HTTP untuk koneksi langsung ke Pixiv dan pengujian node edge. Berlaku setelah aplikasi dimulai ulang.</string>
+    <string name="cronet_alpn_auto">Otomatis</string>
+    <string name="cronet_image_read_log_title">Log pembacaan gambar Cronet</string>
+    <string name="cronet_image_read_log_desc">Mencatat waktu setiap pembacaan, penerimaan data, dan akhir aliran (EOF) untuk permintaan gambar baru.</string>
+    <string name="cronet_alpn_choice_hint">Mode otomatis memakai negosiasi protokol Cronet. Jika protokol ditentukan, koneksi dianggap gagal bila hasil negosiasinya berbeda.</string>
     <string name="network_test_trace_step">Node CDN · lokasi saat ini -> node</string>
     <string name="network_test_trace_node">%1$s → %2$s</string>
     <string name="network_test_trace_fail">Tidak ada bidang valid yang didapat</string>
@@ -3000,6 +3010,8 @@
     <string name="local_novel_clear_confirm_msg">Hanya folder pustaka yang dipilih yang dihapus; file txt lokal tidak akan dihapus.</string>
     <string name="image_host_title">Proxy akselerasi gambar</string>
     <string name="image_host_recommendation">Jika Anda memakai proxy sendiri atau berada di luar Tiongkok daratan, sebaiknya pilih %1$s.</string>
+    <string name="image_edge_route_notice_title">Rute akselerasi gambar mungkin berubah</string>
+    <string name="image_edge_route_notice_message">Alat eksternal mungkin mengubah tujuan proksi gambar. Gambar mungkin diambil dari server resmi Pixiv (i.pximg.net).</string>
     <string name="image_host_pixiv_official">Pixiv resmi (i.pximg.net)</string>
     <string name="image_host_pixiv_cat">Reverse proxy pixiv.cat</string>
     <string name="image_host_pixiv_re">Reverse proxy pixiv.re (disarankan untuk Tiongkok daratan)</string>

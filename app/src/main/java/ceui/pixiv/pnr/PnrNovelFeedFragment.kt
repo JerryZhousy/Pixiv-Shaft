@@ -15,6 +15,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.viewbinding.ViewBinding
 import ceui.lisa.R
 import ceui.lisa.activities.TemplateActivity
@@ -86,6 +89,10 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
 
     private var quietSyncTriggered = false
     private val filterState by viewModels { PnrFilterStateViewModel() }
+    private var activeRecyclerView: RecyclerView? = null
+    private val seenVisibleSources = HashMap<Long, String>()
+    private val reportedImpressionIds = HashSet<Long>()
+    private val pendingImpressions = LinkedHashMap<Long, String>()
 
     override val feedViewModel by feedViewModels(autoLoad = false) {
         val appCtx = requireContext().applicationContext
@@ -242,6 +249,121 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
         }
     }
 
+    override fun onListReady(listView: RecyclerView) {
+        super.onListReady(listView)
+        activeRecyclerView = listView
+        listView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                trackVisibleCards(recyclerView)
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    trackVisibleCards(recyclerView)
+                    collectTopExitedImpressions(recyclerView)
+                }
+            }
+        })
+    }
+
+    override fun onPause() {
+        activeRecyclerView?.let { rv ->
+            trackVisibleCards(rv)
+            collectTopExitedImpressions(rv)
+        }
+        flushPendingImpressions()
+        super.onPause()
+    }
+
+    override fun onDestroyView() {
+        activeRecyclerView = null
+        super.onDestroyView()
+    }
+
+    private fun visibleBoundsOf(recyclerView: RecyclerView): Pair<Int, Int>? {
+        val lm = recyclerView.layoutManager ?: return null
+        val first: Int
+        val last: Int
+        when (lm) {
+            is LinearLayoutManager -> {
+                first = lm.findFirstVisibleItemPosition()
+                last = lm.findLastVisibleItemPosition()
+            }
+            is StaggeredGridLayoutManager -> {
+                first = lm.findFirstVisibleItemPositions(null).minOrNull() ?: RecyclerView.NO_POSITION
+                last = lm.findLastVisibleItemPositions(null).maxOrNull() ?: RecyclerView.NO_POSITION
+            }
+            else -> return null
+        }
+        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION || last < first) {
+            return null
+        }
+        return first to last
+    }
+
+    private fun trackVisibleCards(recyclerView: RecyclerView) {
+        if (filterState.selectedSource != null) return
+        val (first, last) = visibleBoundsOf(recyclerView) ?: return
+        val items = feedViewModel.uiState.value.items
+        val ctx = context?.applicationContext ?: return
+        for (pos in first..last) {
+            val item = items.getOrNull(pos) as? NovelFeedItem ?: continue
+            val nid = item.novel.id
+            if (nid <= 0L || nid in seenVisibleSources || nid in reportedImpressionIds) continue
+            seenVisibleSources[nid] = PnrStore.getNovelSource(ctx, nid) ?: PnrSources.RECOMMENDED
+        }
+    }
+
+    private fun collectTopExitedImpressions(recyclerView: RecyclerView) {
+        if (filterState.selectedSource != null) return
+        val (firstVisible, _) = visibleBoundsOf(recyclerView) ?: return
+        if (firstVisible <= 0 || seenVisibleSources.isEmpty()) return
+        val ctx = context?.applicationContext ?: return
+        val items = feedViewModel.uiState.value.items
+        val keepLastClickedId = PnrStore.getLastClickedNovelId(
+            ctx,
+            PnrNovelFeedFragment::class.java.name,
+        )
+        val exited = collectExitedAboveViewport(
+            items = items.map { (it as? NovelFeedItem)?.novel?.id ?: 0L },
+            firstVisiblePosition = firstVisible,
+            seenSources = seenVisibleSources,
+            alreadyReported = reportedImpressionIds,
+            skipIds = { nid ->
+                (keepLastClickedId != null && nid == keepLastClickedId) ||
+                    PnrStore.isOpenedOrRated(ctx, nid) ||
+                    PnrStore.isHiddenByFeedback(ctx, nid)
+            },
+        )
+        for ((nid, src) in exited) {
+            reportedImpressionIds.add(nid)
+            seenVisibleSources.remove(nid)
+            pendingImpressions[nid] = src
+        }
+        if (pendingImpressions.size >= IMPRESSION_FLUSH_BATCH) {
+            flushPendingImpressions()
+        }
+    }
+
+    private fun flushPendingImpressions() {
+        if (pendingImpressions.isEmpty()) return
+        val ctx = context?.applicationContext ?: return
+        val keepLastClickedId = PnrStore.getLastClickedNovelId(
+            ctx,
+            PnrNovelFeedFragment::class.java.name,
+        )
+        val batch = LinkedHashMap<Long, String>()
+        for ((nid, src) in pendingImpressions) {
+            if (keepLastClickedId != null && nid == keepLastClickedId) continue
+            if (PnrStore.isOpenedOrRated(ctx, nid) || PnrStore.isHiddenByFeedback(ctx, nid)) continue
+            batch[nid] = src
+        }
+        pendingImpressions.clear()
+        if (batch.isNotEmpty()) {
+            PnrStore.enqueueImpressions(ctx, batch)
+        }
+    }
+
     override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> {
         return listOf(pnrHeaderRenderer(), novelCardRenderer(showPnrActions = true))
     }
@@ -370,6 +492,32 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
         private const val SOURCE_VIEW_LIMIT = 50
         private const val EXPLORE_SLOTS = 4
         private const val FOLLOW_BOOST_ODDS = 2.0
+        private const val FOLLOW_BOOST_MIN_SCORE = 0.15
+        private const val IMPRESSION_FLUSH_BATCH = 24
+
+        /**
+         * 仅回收已经进入过可见区（[seenSources]）、且当前整张卡片已位于屏幕顶端上方
+         * （索引 `< firstVisiblePosition`）的作品，避免停在首屏或滑到一半的卡片被误标为负样本。
+         */
+        internal fun collectExitedAboveViewport(
+            items: List<Long>,
+            firstVisiblePosition: Int,
+            seenSources: Map<Long, String>,
+            alreadyReported: Set<Long>,
+            skipIds: (Long) -> Boolean = { false },
+        ): Map<Long, String> {
+            if (firstVisiblePosition <= 0 || seenSources.isEmpty()) return emptyMap()
+            val end = firstVisiblePosition.coerceAtMost(items.size)
+            val exited = LinkedHashMap<Long, String>()
+            for (pos in 0 until end) {
+                val nid = items[pos]
+                if (nid <= 0L || nid in alreadyReported) continue
+                val src = seenSources[nid] ?: continue
+                if (skipIds(nid)) continue
+                exited[nid] = src
+            }
+            return exited
+        }
 
         private fun isFollowedAuthorWork(
             novel: Novel,
@@ -452,14 +600,10 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 ) {
                     continue
                 }
-                val effectiveSrc = if (isFollowed && entry.source == PnrSources.RECOMMENDED) {
-                    PnrSources.FOLLOW
-                } else {
-                    entry.source
-                }
+                // 保留原始来源通道，避免把碰巧由关注作者发布的推荐流/同好作品误归入 FOLLOW 污染统计与配额
                 pendingInputs.add(
                     Triple(
-                        entry.copy(novel = effective, source = effectiveSrc, isFollowing = isFollowed),
+                        entry.copy(novel = effective, isFollowing = isFollowed),
                         input,
                         isFollowed,
                     )
@@ -492,13 +636,17 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
 
                 if (!weights.meetsMinTextLength(input)) continue
                 if (!isFollowed && !weights.shouldKeep(input, extraBlocked, removedBlocked)) continue
-                val res = if (isFollowed) {
+                val res = if (isFollowed && rawRes.finalScore >= FOLLOW_BOOST_MIN_SCORE) {
                     val bs = PnrWeights.boostProbability(rawRes.finalScore, FOLLOW_BOOST_ODDS)
                     rawRes.copy(finalScore = bs, scorePct = (bs * 100.0).roundToInt())
                 } else {
                     rawRes
                 }
-                if (!isFollowed && res.finalScore < weights.rules.minScore) continue
+                if (res.finalScore < weights.rules.minScore &&
+                    !(isFollowed && rawRes.finalScore >= FOLLOW_BOOST_MIN_SCORE)
+                ) {
+                    continue
+                }
                 scored.add(
                     PnrScoredEntry(
                         novel = entry.novel,
@@ -511,7 +659,8 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 )
             }
 
-            val (ranked, pool) = rankEntries(scored, weights, DISPLAY_LIMIT)
+            val adaptiveQuotas = PnrSources.computeAdaptiveQuotas(PnrStore.loadChannelStats(appCtx))
+            val (_, pool) = rankEntries(scored, weights, DISPLAY_LIMIT, quotas = adaptiveQuotas)
             val followedCount = pool.count { it.isFollowing }
 
             val scoreList = pool.map { it.result.finalScore }
@@ -581,6 +730,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     source = e.source,
                     fetchedAtMs = e.fetchedAtMs,
                     isFollowing = e.isFollowing,
+                    lastScore = e.result.finalScore,
                 )
             }
             return Triple(header, allMixedCards, cacheEntries)
@@ -657,11 +807,20 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             }
 
             val rankedIds = ranked.mapTo(HashSet(ranked.size)) { it.novel.id }
-            val pool = ArrayList<PnrScoredEntry>(deduped.size)
-            pool.addAll(ranked)
-            for (e in deduped) {
-                if (e.novel.id !in rankedIds) pool.add(e)
+            val tail = deduped.filter { it.novel.id !in rankedIds }
+            val diversifiedTail = if (weights.rules.diversity && tail.size > 2) {
+                PnrSources.spreadAuthors(
+                    tail,
+                    maxRunPerAuthor = 1,
+                    window = 6,
+                    authorOf = { it.input.userName },
+                )
+            } else {
+                tail
             }
+            val pool = ArrayList<PnrScoredEntry>(ranked.size + diversifiedTail.size)
+            pool.addAll(ranked)
+            pool.addAll(diversifiedTail)
             return ranked to pool
         }
 

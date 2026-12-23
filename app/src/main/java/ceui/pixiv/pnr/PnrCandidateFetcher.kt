@@ -142,6 +142,9 @@ class PnrCandidateFetcher(
     private val todayFn: () -> LocalDate = LocalDate::now,
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
     private val isNovelFiltered: (Context, Novel, PnrWeights) -> Boolean = ::defaultPreFilter,
+    private val seriesLastNovelId: (Long) -> Long = { sid ->
+        runCatching { ReaderProgressStore.loadSeriesLastNovel(sid) }.getOrDefault(0L)
+    },
 ) {
 
     suspend fun fetchRefreshBatch(
@@ -439,19 +442,30 @@ class PnrCandidateFetcher(
 
             val chapters = ArrayList<Novel>()
             resp.novels.orEmpty().let { chapters.addAll(it) }
-            val next = resp.next_url
-            // 若首页全已收藏/已读，再翻 1 页寻找未读续章
-            if (!next.isNullOrEmpty() && chapters.all { it.is_bookmarked == true || isNovelFiltered(appCtx, it, weights) }) {
+            val lastReadId = seriesLastNovelId(sid)
+            var next = resp.next_url
+            var pagesFetched = 1
+            // 长篇连载最多顺着游标翻 4 页：当前页全已收藏/过滤，或尚未看到本地最后阅读章时继续翻
+            while (!next.isNullOrEmpty() && pagesFetched < SERIES_MAX_PAGES) {
+                val hasUnreadAfterAnchor = hasUnreadSeriesChapter(appCtx, weights, chapters, lastReadId)
+                if (hasUnreadAfterAnchor) break
                 pace()
-                runCatching { api.getNovelSeriesNext(next) }
-                    .onSuccess { p2 -> chapters.addAll(p2.novels.orEmpty()) }
+                val more = runCatching { api.getNovelSeriesNext(next) }
                     .onFailure {
                         if (it is CancellationException || isRateLimitError(it)) throw it
                     }
+                    .getOrNull() ?: break
+                chapters.addAll(more.novels.orEmpty())
+                next = more.next_url
+                pagesFetched++
             }
+            // 若已知本地阅读到的最后章节且在列表内，则从其后一章开始找最早未收藏未读续章
+            val anchorIdx = if (lastReadId > 0L) chapters.indexOfFirst { it.id == lastReadId } else -1
+            val startIdx = if (anchorIdx >= 0) anchorIdx + 1 else 0
+            val slice = if (startIdx in 0 until chapters.size) chapters.subList(startIdx, chapters.size) else chapters
             // 取尚未收藏且未读的**最早下一章**（追更阅读顺序），最多保留 1-2 章防同系列占屏
             var picked = 0
-            for (ch in chapters) {
+            for (ch in slice) {
                 if (ch.is_bookmarked == true) continue
                 if (isNovelFiltered(appCtx, ch, weights)) continue
                 if (addCandidate(ch, PnrSources.SERIES, ch.user?.is_followed == true)) {
@@ -614,6 +628,25 @@ class PnrCandidateFetcher(
         )
     }
 
+    private fun hasUnreadSeriesChapter(
+        appCtx: Context,
+        weights: PnrWeights,
+        chapters: List<Novel>,
+        lastReadId: Long,
+    ): Boolean {
+        val anchorIdx = if (lastReadId > 0L) chapters.indexOfFirst { it.id == lastReadId } else -1
+        // 若已知本地最后阅读章但尚未翻到该章，继续向后翻页定位锚点
+        if (lastReadId > 0L && anchorIdx < 0) return false
+        val startIdx = if (anchorIdx >= 0) anchorIdx + 1 else 0
+        for (i in startIdx until chapters.size) {
+            val ch = chapters[i]
+            if (ch.is_bookmarked != true && !isNovelFiltered(appCtx, ch, weights)) {
+                return true
+            }
+        }
+        return false
+    }
+
     private suspend fun pace() {
         delayFn(INTER_REQUEST_DELAY_MS)
     }
@@ -645,6 +678,7 @@ class PnrCandidateFetcher(
         private const val WATCHLIST_TTL_MS = 12L * 3600_000L
         private const val SERIES_COOLDOWN_MS = 12L * 3600_000L
         private const val SERIES_PER_REFRESH = 3
+        private const val SERIES_MAX_PAGES = 4
         private const val MAX_CHAPTERS_PER_SERIES = 1
 
         private const val TAG_COOLDOWN_MS = 6L * 3600_000L

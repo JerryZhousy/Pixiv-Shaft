@@ -34,6 +34,7 @@ object PnrStore {
     private const val FILE_CANDIDATE_POOL = "candidate_pool.json"
     private const val FILE_SOURCE_STATE = "source_state.json"
     private const val FILE_NOVEL_SOURCES = "novel_sources.json"
+    private const val FILE_CHANNEL_STATS = "channel_stats.json"
     private const val FILE_CONSUMED = "consumed_novels.json"
     private const val FILE_SCROLLED_PAST = "scrolled_novels.json"
     private const val FILE_LAST_CLICKED = "last_clicked_by_page.json"
@@ -74,6 +75,9 @@ object PnrStore {
 
     @Volatile
     private var cachedNovelSources: MutableMap<Long, String>? = null
+
+    @Volatile
+    private var cachedChannelStats: MutableMap<String, PnrChannelStat>? = null
 
     private val prevMarksInSession = HashMap<Long, String?>()
     private val clickedInSession = HashSet<Long>()
@@ -213,6 +217,10 @@ object PnrStore {
             markConsumedLocked(context, listOf(novel.id), now)
 
             val resolvedSource = resolveSourceLocked(context, novel.id, source)
+            when (verdict) {
+                "like" -> bumpChannelStatLocked(context, resolvedSource, likesDelta = 1)
+                "dislike", "not_interested" -> bumpChannelStatLocked(context, resolvedSource, dislikesDelta = 1)
+            }
             val op = JSONObject().apply {
                 put("id", newOpId("fb"))
                 put("kind", "feedback")
@@ -304,6 +312,7 @@ object PnrStore {
             markConsumedLocked(context, listOf(novel.id), now)
             if (!clickedInSession.add(novel.id)) return
             val resolvedSource = resolveSourceLocked(context, novel.id, source)
+            bumpChannelStatLocked(context, resolvedSource, clicksDelta = 1)
             val op = JSONObject().apply {
                 put("id", newOpId("clk"))
                 put("kind", "click")
@@ -311,6 +320,39 @@ object PnrStore {
                 put("ts", now)
                 put("source", resolvedSource)
                 put("novel", novelToSyncJson(novel))
+            }
+            appendOpLocked(context, op)
+        }
+    }
+
+    /**
+     * 批量上报推荐流真实曝光（id -> source）。
+     * - 只写 `impressions` 曝光队列与本地通道统计，绝不隐藏卡片或写入 `consumed`。
+     */
+    fun enqueueImpressions(context: Context, exposures: Map<Long, String>) {
+        if (exposures.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val ids = JSONArray()
+        val bySource = HashMap<String, Int>()
+        var count = 0
+        for ((id, rawSrc) in exposures) {
+            if (id <= 0L) continue
+            if (count >= 500) break
+            ids.put(id)
+            val normSrc = PnrSources.normalize(rawSrc)
+            bySource[normSrc] = (bySource[normSrc] ?: 0) + 1
+            count++
+        }
+        if (count == 0) return
+        synchronized(lock) {
+            for ((src, delta) in bySource) {
+                bumpChannelStatLocked(context, src, impressionsDelta = delta)
+            }
+            val op = JSONObject().apply {
+                put("id", newOpId("imp"))
+                put("kind", "impression")
+                put("novel_ids", ids)
+                put("ts", now)
             }
             appendOpLocked(context, op)
         }
@@ -605,6 +647,7 @@ object PnrStore {
                     source = PnrSources.pickPrimarySource(prev.source, normSrc),
                     fetchedAtMs = maxOf(prev.fetchedAtMs, ts),
                     isFollowing = prev.isFollowing || entry.isFollowing,
+                    lastScore = entry.lastScore ?: prev.lastScore,
                 )
             }
         }
@@ -620,6 +663,7 @@ object PnrStore {
                     put("source", entry.source)
                     put("fetchedAt", entry.fetchedAtMs)
                     put("isFollowing", entry.isFollowing)
+                    if (entry.lastScore != null) put("lastScore", entry.lastScore)
                     put("novel", novelObj)
                 }
             )
@@ -659,12 +703,18 @@ object PnrStore {
                     if (novel.id <= 0L) continue
                     val fetchedAt = item.optLong("fetchedAt", savedAt).takeIf { it > 0L } ?: savedAt
                     if (nowMs - fetchedAt > FEED_CACHE_MAX_AGE_MS) continue
+                    val lastScore = if (item.has("lastScore") && !item.isNull("lastScore")) {
+                        item.optDouble("lastScore").takeIf { it.isFinite() }
+                    } else {
+                        null
+                    }
                     out.add(
                         PnrCandidateEntry(
                             novel = novel,
                             source = PnrSources.normalize(item.optString("source", PnrSources.RECOMMENDED)),
                             fetchedAtMs = fetchedAt,
                             isFollowing = item.optBoolean("isFollowing", novel.user?.is_followed == true),
+                            lastScore = lastScore,
                         )
                     )
                 }
@@ -752,13 +802,20 @@ object PnrStore {
 
     /**
      * 智能候选池淘汰：超出上限时优先为高价值通道保留保底名额（系列/关注/同作者/同好/订阅），
-     * 其余按原顺序（高分/最新在前）补足，防止大批量新作或推荐流把稀缺高质量候选挤出缓存。
+     * 并按「未打分新候选优先 → 已打分高分优先 → 新鲜度」排序择优保留，
+     * 防止新抓一批低分候选把池子里高分老候选挤出缓存。
      */
     internal fun evictCandidatePool(
         entries: List<PnrCandidateEntry>,
         limit: Int = MAX_CACHED_FEED,
     ): List<PnrCandidateEntry> {
         if (entries.size <= limit) return entries
+        val rankedIndices = entries.indices.sortedWith(
+            compareByDescending<Int> { entries[it].lastScore == null }
+                .thenByDescending { entries[it].lastScore ?: -1.0 }
+                .thenByDescending { entries[it].fetchedAtMs }
+                .thenBy { it }
+        )
         val reservedCaps = mapOf(
             PnrSources.SERIES to 60,
             PnrSources.FOLLOW to 80,
@@ -769,18 +826,22 @@ object PnrStore {
         val selectedIndices = LinkedHashSet<Int>(limit)
         for ((src, cap) in reservedCaps) {
             var count = 0
-            for (i in entries.indices) {
+            for (idx in rankedIndices) {
                 if (count >= cap || selectedIndices.size >= limit) break
-                if (entries[i].source == src && selectedIndices.add(i)) {
+                if (entries[idx].source == src && selectedIndices.add(idx)) {
                     count++
                 }
             }
         }
-        for (i in entries.indices) {
+        for (idx in rankedIndices) {
             if (selectedIndices.size >= limit) break
-            selectedIndices.add(i)
+            selectedIndices.add(idx)
         }
         return selectedIndices.sorted().map { entries[it] }
+    }
+
+    fun loadChannelStats(context: Context): Map<String, PnrChannelStat> = synchronized(lock) {
+        loadChannelStatsLocked(context).toMap()
     }
 
     fun recordNovelSources(context: Context, entries: Map<Long, String>) {
@@ -872,6 +933,7 @@ object PnrStore {
             legacyScrolledCleared = false
             cachedLastClicked = null
             cachedNovelSources = null
+            cachedChannelStats = null
         }
     }
 
@@ -1238,6 +1300,65 @@ object PnrStore {
         val obj = JSONObject()
         for ((k, v) in map) obj.put(k.toString(), v)
         atomicWrite(File(dir(context), FILE_NOVEL_SOURCES), obj.toString())
+    }
+
+    private fun loadChannelStatsLocked(context: Context): MutableMap<String, PnrChannelStat> {
+        cachedChannelStats?.let { return it }
+        val map = LinkedHashMap<String, PnrChannelStat>()
+        val f = File(dir(context), FILE_CHANNEL_STATS)
+        if (f.isFile) {
+            runCatching {
+                val obj = JSONObject(f.readText(Charsets.UTF_8))
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val item = obj.optJSONObject(k) ?: continue
+                    val norm = PnrSources.normalize(k)
+                    map[norm] = PnrChannelStat(
+                        impressions = item.optInt("impressions", 0).coerceAtLeast(0),
+                        clicks = item.optInt("clicks", 0).coerceAtLeast(0),
+                        likes = item.optInt("likes", 0).coerceAtLeast(0),
+                        dislikes = item.optInt("dislikes", 0).coerceAtLeast(0),
+                    )
+                }
+            }.onFailure {
+                Timber.w(it, "PNR load channel stats failed")
+            }
+        }
+        cachedChannelStats = map
+        return map
+    }
+
+    private fun bumpChannelStatLocked(
+        context: Context,
+        rawSource: String,
+        impressionsDelta: Int = 0,
+        clicksDelta: Int = 0,
+        likesDelta: Int = 0,
+        dislikesDelta: Int = 0,
+    ) {
+        val src = PnrSources.normalize(rawSource)
+        val map = loadChannelStatsLocked(context)
+        val cur = map[src] ?: PnrChannelStat()
+        map[src] = cur.copy(
+            impressions = (cur.impressions + impressionsDelta).coerceAtLeast(0),
+            clicks = (cur.clicks + clicksDelta).coerceAtLeast(0),
+            likes = (cur.likes + likesDelta).coerceAtLeast(0),
+            dislikes = (cur.dislikes + dislikesDelta).coerceAtLeast(0),
+        )
+        val obj = JSONObject()
+        for ((k, v) in map) {
+            obj.put(
+                k,
+                JSONObject().apply {
+                    put("impressions", v.impressions)
+                    put("clicks", v.clicks)
+                    put("likes", v.likes)
+                    put("dislikes", v.dislikes)
+                },
+            )
+        }
+        atomicWrite(File(dir(context), FILE_CHANNEL_STATS), obj.toString())
     }
 
     private fun jsonArrayToLongList(arr: JSONArray?): List<Long> {

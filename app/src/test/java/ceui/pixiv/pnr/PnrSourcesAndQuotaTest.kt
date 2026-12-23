@@ -208,4 +208,106 @@ class PnrSourcesAndQuotaTest {
         assertEquals(101L, interleaved[5])
         assertEquals(102L, interleaved[16])
     }
+
+    @Test
+    fun `computeAdaptiveQuotas respects cold start floor and adjusts by smoothed reward`() {
+        val base = mapOf(
+            PnrSources.SERIES to 4,
+            PnrSources.PEER to 10,
+            PnrSources.SUBSCRIPTION to 8,
+            PnrSources.NEW to 3,
+        )
+        // 冷启动（样本不足 30 曝光）应原样回落到 baseQuotas
+        val cold = PnrSources.computeAdaptiveQuotas(
+            stats = mapOf(
+                PnrSources.PEER to PnrChannelStat(impressions = 10, clicks = 5, likes = 2),
+                PnrSources.NEW to PnrChannelStat(impressions = 10, clicks = 0, likes = 0),
+            ),
+            baseQuotas = base,
+        )
+        assertEquals(base, cold)
+
+        // 达标后：高表现 PEER 适当加席（封顶 base + maxBoost），低表现 NEW 守住探索下限 minFloor=2
+        val warm = PnrSources.computeAdaptiveQuotas(
+            stats = mapOf(
+                PnrSources.PEER to PnrChannelStat(impressions = 100, clicks = 20, likes = 8),
+                PnrSources.SUBSCRIPTION to PnrChannelStat(impressions = 100, clicks = 5, likes = 0),
+                PnrSources.NEW to PnrChannelStat(impressions = 100, clicks = 0, likes = 0, dislikes = 5),
+            ),
+            baseQuotas = base,
+        )
+        assertTrue((warm[PnrSources.PEER] ?: 0) > (base[PnrSources.PEER] ?: 0))
+        assertTrue((warm[PnrSources.PEER] ?: 0) <= (base[PnrSources.PEER] ?: 0) + 4)
+        assertEquals(2, warm[PnrSources.NEW])
+        // 未达标的 SERIES 维持基础配额
+        assertEquals(4, warm[PnrSources.SERIES])
+    }
+
+    @Test
+    fun `spreadAuthors separates consecutive works from the same author`() {
+        val items = listOf(
+            ScoredStub(1L, PnrSources.RECOMMENDED, "甲", 0.90),
+            ScoredStub(2L, PnrSources.RECOMMENDED, "甲", 0.89),
+            ScoredStub(3L, PnrSources.RECOMMENDED, "甲", 0.88),
+            ScoredStub(4L, PnrSources.RECOMMENDED, "乙", 0.85),
+            ScoredStub(5L, PnrSources.RECOMMENDED, "丙", 0.84),
+            ScoredStub(6L, PnrSources.RECOMMENDED, "丁", 0.83),
+        )
+        val spread = PnrSources.spreadAuthors(items, maxRunPerAuthor = 1, window = 2) { it.author }
+        assertEquals(items.size, spread.size)
+        // 首部先排甲，紧接着应插开乙/丙，避免甲连刷三部
+        assertEquals("甲", spread[0].author)
+        assertEquals("乙", spread[1].author)
+        assertEquals("丙", spread[2].author)
+        assertEquals("甲", spread[3].author)
+    }
+
+    @Test
+    fun `collectExitedAboveViewport only reports seen cards fully scrolled past top`() {
+        // index 0 是状态头（0L），index 1..4 为小说卡
+        val items = listOf(0L, 101L, 102L, 103L, 104L)
+        val seen = mapOf(
+            101L to PnrSources.PEER,
+            102L to PnrSources.SERIES,
+            103L to PnrSources.RECOMMENDED,
+            104L to PnrSources.FOLLOW,
+        )
+        // firstVisible=0/1 时没有任何小说卡从顶端消失
+        assertTrue(
+            PnrNovelFeedFragment.collectExitedAboveViewport(
+                items = items,
+                firstVisiblePosition = 1,
+                seenSources = seen,
+                alreadyReported = emptySet(),
+            ).isEmpty()
+        )
+        // firstVisible=3 时仅 101L、102L 在屏幕顶端上方；假设 102L 是锚点被跳过，103L/104L 仍在屏内不报
+        val exited = PnrNovelFeedFragment.collectExitedAboveViewport(
+            items = items,
+            firstVisiblePosition = 3,
+            seenSources = seen,
+            alreadyReported = emptySet(),
+            skipIds = { it == 102L },
+        )
+        assertEquals(mapOf(101L to PnrSources.PEER), exited)
+        // 已上报过的 101L 不会重复上报
+        assertTrue(
+            PnrNovelFeedFragment.collectExitedAboveViewport(
+                items = items,
+                firstVisiblePosition = 3,
+                seenSources = seen,
+                alreadyReported = setOf(101L),
+                skipIds = { it == 102L },
+            ).isEmpty()
+        )
+        // 从未出现在 seenSources 中的 ID（例如快速跳过或插队项）不误报
+        assertTrue(
+            PnrNovelFeedFragment.collectExitedAboveViewport(
+                items = listOf(0L, 999L, 103L),
+                firstVisiblePosition = 2,
+                seenSources = mapOf(103L to PnrSources.RECOMMENDED),
+                alreadyReported = emptySet(),
+            ).isEmpty()
+        )
+    }
 }

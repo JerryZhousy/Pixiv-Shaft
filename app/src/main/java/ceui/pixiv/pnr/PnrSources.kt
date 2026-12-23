@@ -39,6 +39,83 @@ object PnrSources {
     )
 
     /**
+     * 基于端侧累计的各通道曝光/点击/显式反馈，用 Beta 先验平滑估算转化率并温和调整保底配额。
+     * 遵循「数据不足绝不饿死通道」原则：
+     * - 某通道累计曝光低于 [minImpressions] 时平滑回落至 [baseQuotas]；
+     * - 达标后仅在 [minFloor, base + maxBoost] 区间微调，避免单批噪声垄断首屏。
+     */
+    fun computeAdaptiveQuotas(
+        stats: Map<String, PnrChannelStat>,
+        baseQuotas: Map<String, Int> = DEFAULT_QUOTAS,
+        minImpressions: Int = 30,
+        priorStrength: Double = 30.0,
+        minFloor: Int = 2,
+        maxBoost: Int = 4,
+    ): Map<String, Int> {
+        if (stats.isEmpty() || baseQuotas.isEmpty()) return baseQuotas
+        var totalImp = 0.0
+        var totalReward = 0.0
+        for (src in baseQuotas.keys) {
+            val st = stats[src] ?: continue
+            totalImp += st.impressions.coerceAtLeast(0)
+            totalReward += st.effectiveReward()
+        }
+        if (totalImp < minImpressions) return baseQuotas
+        val globalRate = (totalReward + 1.0) / (totalImp + 20.0)
+        if (globalRate <= 1e-6) return baseQuotas
+
+        val out = LinkedHashMap<String, Int>(baseQuotas.size)
+        for ((src, base) in baseQuotas) {
+            if (base <= 0) {
+                out[src] = 0
+                continue
+            }
+            val st = stats[src]
+            if (st == null || st.impressions < minImpressions) {
+                out[src] = base
+                continue
+            }
+            val smoothed = (st.effectiveReward() + priorStrength * globalRate) /
+                (st.impressions.toDouble() + priorStrength)
+            val ratio = (smoothed / globalRate).coerceIn(0.6, 1.5)
+            val scaled = kotlin.math.round(base * ratio).toInt()
+            val floor = minOf(minFloor, base)
+            val cap = base + maxBoost
+            out[src] = scaled.coerceIn(floor, cap)
+        }
+        return out
+    }
+
+    /**
+     * 对翻页尾部（第 101+ 条）做轻量同作者打散：在不改动整体分数趋势的前提下，
+     * 避免连续出现同一作者的多部作品刷屏。
+     */
+    fun <T> spreadAuthors(
+        items: List<T>,
+        maxRunPerAuthor: Int = 1,
+        window: Int = 6,
+        authorOf: (T) -> String,
+    ): List<T> {
+        if (items.size <= 2 || maxRunPerAuthor <= 0) return items
+        val remaining = items.toMutableList()
+        val out = ArrayList<T>(items.size)
+        while (remaining.isNotEmpty()) {
+            val recentAuthors = out.takeLast(window).map { authorOf(it) }.filter { it.isNotEmpty() }
+            var pickIdx = -1
+            for (i in remaining.indices) {
+                val a = authorOf(remaining[i])
+                if (a.isEmpty() || recentAuthors.count { it == a } < maxRunPerAuthor) {
+                    pickIdx = i
+                    break
+                }
+            }
+            if (pickIdx < 0) pickIdx = 0
+            out.add(remaining.removeAt(pickIdx))
+        }
+        return out
+    }
+
+    /**
      * 对齐电脑端 `recommend.apply_source_quota`：按渠道设置保底席位（下限），
      * 仅在该来源入选数低于下限时从候选池补足，并原地替换分数最低且未触发保底的普通项，
      * 完整保留上游 MMR 多样性重排出的交错顺序（不再重按分数降序把 MMR 打散）。
@@ -227,7 +304,20 @@ data class PnrCandidateEntry(
     val source: String = PnrSources.RECOMMENDED,
     val fetchedAtMs: Long = 0L,
     val isFollowing: Boolean = false,
+    val lastScore: Double? = null,
 )
+
+data class PnrChannelStat(
+    val impressions: Int = 0,
+    val clicks: Int = 0,
+    val likes: Int = 0,
+    val dislikes: Int = 0,
+) {
+    /** 综合正向回报：点击记 1，显式喜欢/收藏记 2，显式不喜欢/不看按 0.5 扣减并下限钳到 0。 */
+    fun effectiveReward(): Double =
+        (clicks.coerceAtLeast(0) + likes.coerceAtLeast(0) * 2.0 - dislikes.coerceAtLeast(0) * 0.5)
+            .coerceAtLeast(0.0)
+}
 
 data class PnrSourceState(
     val lastPeersFetchAt: Long = 0L,

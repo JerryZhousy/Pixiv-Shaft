@@ -456,4 +456,44 @@ class PnrStoreCacheTest {
         assertEquals(-0.5f, reloaded["测试系列 第一章"]!![1], 1e-6f)
         PnrTitleEmbedder.resetSession(ctx)
     }
+
+    @Test
+    fun `evictCandidatePool prefers unscored and higher scored items and impressions stay visible`() {
+        val now = 1_764_300_000_000L
+        val pool = listOf(
+            PnrCandidateEntry(sampleNovel(3001L), PnrSources.RECOMMENDED, now, lastScore = 0.20),
+            PnrCandidateEntry(sampleNovel(3002L), PnrSources.RECOMMENDED, now, lastScore = 0.85),
+            PnrCandidateEntry(sampleNovel(3003L), PnrSources.RECOMMENDED, now, lastScore = null),
+            PnrCandidateEntry(sampleNovel(3004L), PnrSources.RECOMMENDED, now, lastScore = 0.15),
+        )
+        val kept = PnrStore.evictCandidatePool(pool, limit = 2).map { it.novel.id }.toSet()
+        assertEquals(setOf(3002L, 3003L), kept)
+
+        PnrStore.saveCandidatePool(
+            ctx,
+            listOf(
+                PnrCandidateEntry(sampleNovel(3101L), PnrSources.PEER, now, lastScore = 0.78),
+                PnrCandidateEntry(sampleNovel(3102L), PnrSources.SUBSCRIPTION, now, lastScore = 0.62),
+            ),
+            nowMs = now,
+        )
+        PnrStore.enqueueImpressions(
+            ctx,
+            mapOf(3101L to PnrSources.PEER, 3102L to PnrSources.SUBSCRIPTION),
+        )
+        // 曝光不写入 consumed，不应隐藏作品
+        assertFalse(PnrStore.isOpenedOrRated(ctx, 3101L, now))
+        assertEquals(1, PnrStore.pendingCount(ctx))
+        val op = PnrStore.readPendingOps(ctx).first()
+        assertEquals("impression", op.optString("kind"))
+        assertEquals(2, op.optJSONArray("novel_ids")?.length())
+
+        val stats = PnrStore.loadChannelStats(ctx)
+        assertEquals(1, stats[PnrSources.PEER]?.impressions)
+        assertEquals(1, stats[PnrSources.SUBSCRIPTION]?.impressions)
+        // 磁盘往返验证 lastScore 字段
+        PnrStore.resetMemoryCacheForTests()
+        val loaded = PnrStore.loadCandidatePool(ctx, now).associateBy { it.novel.id }
+        assertEquals(0.78, loaded[3101L]?.lastScore ?: -1.0, 1e-6)
+    }
 }

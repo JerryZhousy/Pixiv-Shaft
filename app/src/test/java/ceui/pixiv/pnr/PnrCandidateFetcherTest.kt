@@ -367,4 +367,46 @@ class PnrCandidateFetcherTest {
         assertTrue(fake.newMaxIds.isEmpty())
         assertTrue(fake.tagSearches.isEmpty())
     }
+
+    @Test
+    fun `fetchSeriesChannel follows anchor beyond second page for long series`() = runTest {
+        val fake = FakePnrApiGateway().apply {
+            watchlist = watchlistResp(listOf(9500L))
+            seriesHandler = { sid ->
+                if (sid == 9500L) {
+                    seriesResp(
+                        listOf(novelJson(1001L, bookmarked = false), novelJson(1002L, bookmarked = false)),
+                        nextUrl = "page-2",
+                    )
+                } else {
+                    seriesResp(emptyList())
+                }
+            }
+            seriesNextHandler = { url ->
+                when (url) {
+                    "page-2" -> seriesResp(
+                        listOf(novelJson(1003L, bookmarked = false), novelJson(1004L, bookmarked = false)),
+                        nextUrl = "page-3",
+                    )
+                    "page-3" -> seriesResp(
+                        listOf(novelJson(1005L, bookmarked = false), novelJson(1006L, bookmarked = false)),
+                        nextUrl = null,
+                    )
+                    else -> seriesResp(emptyList())
+                }
+            }
+        }
+        val fetcher = PnrCandidateFetcher(
+            api = fake,
+            clockMs = { 1_764_300_000_000L },
+            todayFn = { LocalDate.of(2026, 11, 28) },
+            delayFn = {},
+            isNovelFiltered = { _, _, _ -> false },
+            seriesLastNovelId = { sid -> if (sid == 9500L) 1004L else 0L },
+        )
+        val report = fetcher.fetchRefreshBatch(ctx, sampleWeights(subscribeTags = emptyList(), topSeries = emptyList()))
+        assertEquals(listOf("page-2", "page-3"), fake.seriesNextCalls)
+        val seriesPicks = report.entries.filter { it.source == PnrSources.SERIES }.map { it.novel.id }
+        assertEquals(listOf(1005L), seriesPicks)
+    }
 }

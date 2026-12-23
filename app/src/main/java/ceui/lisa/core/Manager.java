@@ -95,6 +95,17 @@ public class Manager {
         }
     });
     /**
+     * 专用于 {@code illust_downloading_table} 持久化的单线程队列。
+     * 保证 {@link #safeAdd} / {@link #addTasks} / {@link #complete} / {@link #clearOne} /
+     * {@link #clearAll} 全部离主线程且按 FIFO 顺序落库，避免主线程 {@code deleteAllDownloading}
+     * 在 SQLite 写事务/incrVacuum 上触发 ANR，也避免并发 insert/delete 乱序复活已删任务。
+     */
+    private static final ExecutorService DB_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "shaft-dl-db");
+        t.setDaemon(true);
+        return t;
+    });
+    /**
      * 主线程投递（替代 {@code AndroidSchedulers.mainThread().scheduleDirect}）。永远 post、
      * 从不同步执行——哪怕当前已在主线程——保持 Rx 的排队语义（多处逻辑依赖"content.remove
      * 先入队、广播第二个 Runnable"这种 FIFO 顺序）。
@@ -173,32 +184,63 @@ public class Manager {
      * `newBuilder()` 继承全局 client 的 DNS / SSL 等配置，移除图片显示用的 URL 进度
      * 拦截器：Manager 自己在 pumpBytes 上报进度，不能再把独立请求的进度混进显示任务。
      */
-    private volatile OkHttpClient mDownloadOkHttpClient;
-    private OkHttpClient getDownloadOkHttpClient() {
-        OkHttpClient cached = mDownloadOkHttpClient;
-        if (cached != null) return cached;
-        synchronized (this) {
-            if (mDownloadOkHttpClient == null) {
-                OkHttpClient base = ((Shaft) Shaft.getContext()).getOkHttpClient();
-                mDownloadOkHttpClient = buildDownloadOkHttpClient(
-                        base, ((Shaft) Shaft.getContext()).getDownloadProgress());
-            }
-            return mDownloadOkHttpClient;
+    private static final class CachedDownloadClient {
+        final OkHttpClient base;
+        final OkHttpClient client;
+
+        CachedDownloadClient(OkHttpClient base, OkHttpClient client) {
+            this.base = base;
+            this.client = client;
         }
+    }
+
+    private volatile OkHttpClient mDownloadOkHttpClient;
+    private volatile CachedDownloadClient mCachedDownloadClient;
+
+    private OkHttpClient getDownloadOkHttpClient() {
+        OkHttpClient injected = mDownloadOkHttpClient;
+        CachedDownloadClient cached = mCachedDownloadClient;
+        if (injected == null || cached == null || cached.client != injected) {
+            return resolveDownloadOkHttpClient();
+        }
+        Shaft shaft = (Shaft) Shaft.getContext();
+        OkHttpClient base = shaft.getImageLoadingOkHttpClient();
+        if (cached.base == base) return cached.client;
+        return resolveDownloadOkHttpClient();
+    }
+
+    private synchronized OkHttpClient resolveDownloadOkHttpClient() {
+        OkHttpClient injected = mDownloadOkHttpClient;
+        CachedDownloadClient cached = mCachedDownloadClient;
+        // 单测可能通过反射直接注入 mDownloadOkHttpClient，未走 mCachedDownloadClient 时保留注入值。
+        if (injected != null && (cached == null || cached.client != injected)) {
+            return injected;
+        }
+        Shaft shaft = (Shaft) Shaft.getContext();
+        OkHttpClient base = shaft.getImageLoadingOkHttpClient();
+        if (cached != null && cached.base == base) {
+            return cached.client;
+        }
+        cached = new CachedDownloadClient(
+                base, buildDownloadOkHttpClient(base, shaft.getDownloadProgress()));
+        mCachedDownloadClient = cached;
+        mDownloadOkHttpClient = cached.client;
+        return cached.client;
     }
 
     /**
      * 下载 client 的读超时（毫秒）—— 断流文案「已断流N/10s」的分母。
      *
-     * 读的是**下载这条 client**（由全局 client `newBuilder()` 派生，超时同源）：非直连 =
-     * OkHttp 默认 10s，直连 = {@code Shaft.buildOkHttpClient} 显式设的 30s。不硬编码。
-     *
-     * 收在这里读的原因：OkHttp 的 {@code readTimeoutMillis} 是 Kotlin 属性、JVM 访问器是**方法**、
-     * 字段本身 private —— Java 侧只能写 {@code readTimeoutMillis()}。UI 层不必碰这个 API。
+     * 读超时来自全局 {@code Shaft.getOkHttpClient()}（{@code getImageLoadingOkHttpClient()} 与
+     * {@code buildDownloadOkHttpClient()} 均不改变读超时）。未初始化下载 client 时直接读基础
+     * client，避免 UI 主线程在 {@code ActiveListV3Fragment.onViewCreated} 里顺带触发 Cronet
+     * 图片引擎初始化。
      */
     @SuppressWarnings("deprecation")
     public long getDownloadReadTimeoutMillis() {
-        return getDownloadOkHttpClient().readTimeoutMillis();
+        OkHttpClient cached = mDownloadOkHttpClient;
+        if (cached != null) return cached.readTimeoutMillis();
+        return ((Shaft) Shaft.getContext()).getOkHttpClient().readTimeoutMillis();
     }
 
     /**
@@ -410,7 +452,7 @@ public class Manager {
         content.add(item);
         if (restoreLiveUrls != null) restoreLiveUrls.add(item.getUrl());
         final DownloadItem toPersist = item;
-        IO.execute(() -> {
+        DB_IO.execute(() -> {
             try {
                 persistDownloading(toPersist);
             } catch (Throwable t) {
@@ -444,12 +486,19 @@ public class Manager {
             item.setState(DownloadItem.DownloadState.SUCCESS);
             setCallback(uuid, null);
 
-            // Gson + DB 操作（IO 安全）
-            DownloadingEntity entity = new DownloadingEntity();
-            entity.setFileName(item.getName());
-            entity.setUuid(item.getUuid());
-            entity.setTaskGson(Shaft.sGson.toJson(item));
-            AppDatabase.getAppDatabase(mContext).downloadDao().deleteDownloading(entity);
+            final String fileName = item.getName() != null ? item.getName() : "";
+            final String itemUuid = item.getUuid();
+            final Context dbCtx = mContext;
+            DB_IO.execute(() -> {
+                try {
+                    DownloadingEntity entity = new DownloadingEntity();
+                    entity.setFileName(fileName);
+                    entity.setUuid(itemUuid);
+                    AppDatabase.getAppDatabase(dbCtx).downloadDao().deleteDownloading(entity);
+                } catch (Throwable t) {
+                    Common.showLog("complete deleteDownloading failed: " + t.getMessage());
+                }
+            });
         } else {
             item.setNonius(0);
             item.setState(DownloadItem.DownloadState.FAILED);
@@ -495,15 +544,18 @@ public class Manager {
                     }
                 }
             }
-            // 崩溃恢复记录:落后于 content 一小段时间。这段窗口里进程被杀会丢掉「续传」记录
-            // (下次冷启少恢复几条)，与 safeAdd 把持久化丢后台是同一个取舍——远比让主线程
-            // 陪着整批 IO 一起卡划算。
-            for (DownloadItem item : accepted) {
-                try {
-                    persistDownloading(item);
-                } catch (Throwable t) {
-                    Common.showLog("addTasks persistDownloading failed: " + t.getMessage());
-                }
+            // 崩溃恢复记录:排进单线程 DB_IO 与 clearOne/clearAll 串行落盘，不与删除乱序，
+            // 也不阻塞主线程或后续入队。
+            if (!accepted.isEmpty()) {
+                DB_IO.execute(() -> {
+                    for (DownloadItem item : accepted) {
+                        try {
+                            persistDownloading(item);
+                        } catch (Throwable t) {
+                            Common.showLog("addTasks persistDownloading failed: " + t.getMessage());
+                        }
+                    }
+                });
             }
             long totalMs = (System.nanoTime() - t0) / 1_000_000;
             Common.showLog("[PERF] addTasks total=" + list.size()
@@ -810,13 +862,20 @@ public class Manager {
 
     public void clearAll() {
         stopAll();
-        AppDatabase.getAppDatabase(mContext).downloadDao().deleteAllDownloading();
         synchronized (this) {
             restoreGeneration++;
             restoreLiveUrls = null;
             content.clear();
         }
         ManagerReactive.invalidate();
+        final Context dbCtx = mContext;
+        DB_IO.execute(() -> {
+            try {
+                AppDatabase.getAppDatabase(dbCtx).downloadDao().deleteAllDownloading();
+            } catch (Throwable t) {
+                Common.showLog("clearAll deleteAllDownloading failed: " + t.getMessage());
+            }
+        });
     }
 
     public void clearOne(String uuid) {
@@ -834,12 +893,20 @@ public class Manager {
             content.remove(found);
             downloadItem = found;
         }
-        DownloadingEntity entity = new DownloadingEntity();
-        entity.setFileName(downloadItem.getName());
-        entity.setUuid(downloadItem.getUuid());
-        entity.setTaskGson(Shaft.sGson.toJson(downloadItem));
-        AppDatabase.getAppDatabase(mContext).downloadDao().deleteDownloading(entity);
         ManagerReactive.invalidate();
+        final String fileName = downloadItem.getName() != null ? downloadItem.getName() : "";
+        final String itemUuid = downloadItem.getUuid();
+        final Context dbCtx = mContext;
+        DB_IO.execute(() -> {
+            try {
+                DownloadingEntity entity = new DownloadingEntity();
+                entity.setFileName(fileName);
+                entity.setUuid(itemUuid);
+                AppDatabase.getAppDatabase(dbCtx).downloadDao().deleteDownloading(entity);
+            } catch (Throwable t) {
+                Common.showLog("clearOne deleteDownloading failed: " + t.getMessage());
+            }
+        });
     }
 
     /**
@@ -1176,17 +1243,9 @@ public class Manager {
                     && sourceUrl.encodedPath().startsWith("/img-original/")
                     && directConnect
                     && ceui.lisa.http.ImageHostManager.INSTANCE.isCloudflareEdgeMode();
-            OkHttpClient edgeClient;
-            if (useCloudflareEdge) {
-                Shaft shaft = (Shaft) Shaft.getContext();
-                edgeClient = buildDownloadOkHttpClient(
-                        shaft.getImageLoadingOkHttpClient(), shaft.getDownloadProgress());
-            } else {
-                edgeClient = client;
-            }
             int maxSlices = StagedDownloadEdge.maxSlicesForConcurrency(Math.max(activeCount(), 1));
             edge = new StagedDownloadEdge(
-                    edgeClient, directConnect, useCloudflareEdge, maxSlices, hostThrottleMemory);
+                    client, directConnect, useCloudflareEdge, maxSlices, hostThrottleMemory);
         }
         final StagedDownloadEdge stagedEdge = edge;
 

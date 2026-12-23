@@ -1,6 +1,7 @@
 package ceui.pixiv.ui.history
 
 import android.util.Log
+import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -12,6 +13,7 @@ import ceui.lisa.database.AppDatabase
 import ceui.lisa.utils.Settings
 import ceui.loxia.Novel
 import ceui.loxia.User
+import ceui.pixiv.api.model.AccountResponse
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.auth.AccountSessionProvider
 import ceui.pixiv.auth.HistoryV2Credentials
@@ -20,22 +22,30 @@ import ceui.pixiv.db.HistoryOperation
 import ceui.pixiv.db.HistoryRecord
 import ceui.pixiv.db.HistoryTarget
 import ceui.pixiv.db.HistoryViewer
+import ceui.pixiv.safe.auth.AuthSession
 import ceui.pixiv.safe.auth.BearerInterceptor
 import ceui.pixiv.safe.auth.TokenAuthenticator
 import ceui.pixiv.safe.auth.TokenStore
 import ceui.pixiv.services.SettingsProvider
+import ceui.pixiv.session.historyAccountUids
 import ceui.pixiv.shaftapi.PixshaftApi
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dagger.Lazy
 import java.net.Proxy
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -66,6 +76,136 @@ import retrofit2.http.POST
 /** Exercises the real app coordinator and Retrofit protocol against an isolated loopback server. */
 @RunWith(AndroidJUnit4::class)
 class HistoryV2LoopbackInstrumentedTest {
+    @Test
+    fun sameAccountReloginDoesNotDropLogoutEmission(): Unit = runBlocking {
+        withTimeout(5_000) {
+            val uid = 48_730_006L
+            val signedIn = Shaft.sGson.fromJson("""{"user":{"id":$uid}}""", AccountResponse::class.java)
+            val session = MutableLiveData(signedIn)
+            val initialRead = CompletableDeferred<Unit>()
+            val resumeCollector = CompletableDeferred<Unit>()
+            val events = async {
+                session.historyAccountUids().onEach {
+                    initialRead.complete(Unit)
+                    resumeCollector.await()
+                }.take(3).toList()
+            }
+            initialRead.await()
+            withContext(Dispatchers.Main) {
+                session.value = AccountResponse()
+                session.value = signedIn
+            }
+            resumeCollector.complete(Unit)
+            assertEquals(listOf(uid, 0L, uid), events.await())
+        }
+    }
+
+    @Test
+    fun upgradeAndAccountSwitchKeepHistorySessionsSeparate(): Unit = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            AppDatabase::class.java,
+        ).build()
+        val accountA = 48_730_006L
+        val accountB = 48_730_007L
+        val account = MutableStateFlow(accountB)
+        val store = TokenStore("pixshaft-history-switch-test")
+        val logouts = LinkedBlockingQueue<String>()
+        val refreshStarted = CountDownLatch(1)
+        val finishRefresh = CountDownLatch(1)
+        val now = System.currentTimeMillis()
+        val rotated = HistoryV2Token(
+            scope = "history:sync", uid = accountA, generation = 2, tokenType = "Bearer",
+            sessionId = "session-a", accessToken = "ps_history_at_a_rotated", refreshToken = "ps_history_rt_a_rotated",
+            accessExpiresAt = now + 60_000, refreshExpiresAt = now + 120_000,
+        )
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = HttpResponse.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            if (request.url.encodedPath.endsWith("/refresh")) {
+                refreshStarted.countDown()
+                check(finishRefresh.await(10, TimeUnit.SECONDS))
+                response.code(200).message("OK")
+                    .body(Shaft.sGson.toJson(rotated).toResponseBody("application/json".toMediaType())).build()
+            } else {
+                logouts.add(request.url.encodedPath)
+                response.code(204).message("No content").body("".toResponseBody()).build()
+            }
+        }.build()
+        val api = Retrofit.Builder().baseUrl("http://127.0.0.1/").client(client)
+            .addConverterFactory(GsonConverterFactory.create(Shaft.sGson)).build().create(HistoryV2Api::class.java)
+        val origin = HistoryV2Origin({ api }, { true })
+        val history = BrowseHistory(
+            Lazy { database },
+            SettingsProvider { Settings() },
+            Lazy { error("No sync expected") },
+            { account.value },
+            account
+        )
+        val legacy = AuthSession(
+            accountA, "session-a", "device", "ps_history_at_a", now + 60_000,
+            "ps_history_rt_a", now + 120_000, 1, historyContinuityReceipt = "receipt-a",
+        )
+        try {
+            store.forAccount(accountA).clear()
+            store.forAccount(accountB).clear()
+            store.save(legacy)
+            val attempt = store.refreshAttempt(legacy.sessionId, legacy.generation)
+            val credentials = HistoryV2Credentials(history, origin) { store }
+            val viewerB = history.viewer.value
+            assertTrue(
+                credentials.accept(
+                    viewerB,
+                    HistoryV2Token(
+                        scope = "history:sync", uid = accountB, generation = 1, tokenType = "Bearer",
+                        sessionId = "session-b", accessToken = "ps_history_at_b", refreshToken = "ps_history_rt_b",
+                        accessExpiresAt = now + 60_000, refreshExpiresAt = now + 120_000,
+                    ),
+                    "device"
+                )
+            )
+            assertNull(store.load())
+
+            account.value = accountA
+            waitFor("switched to A") { history.viewer.value.uid == accountA }
+            val viewerA = history.viewer.value
+            val reloaded = HistoryV2Credentials(history, origin) { store }
+            assertEquals("receipt-a", reloaded.continuity(viewerA)?.receipt)
+            assertEquals(attempt, store.forAccount(accountA).refreshAttempt(legacy.sessionId, legacy.generation))
+            assertNull(credentials.forAccount(viewerB).accessTokenOrBootstrap())
+            assertTrue(logouts.isEmpty())
+
+            val oldProvider = reloaded.forAccount(viewerA)
+            val refresh = async(Dispatchers.IO) { oldProvider.refreshAfter401(legacy.accessToken) }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { refreshStarted.await(5, TimeUnit.SECONDS) })
+                account.value = accountB
+                waitFor("switched to B during A refresh") { history.viewer.value.uid == accountB }
+            } finally {
+                finishRefresh.countDown()
+            }
+            assertNull(refresh.await())
+            assertEquals("ps_history_at_b", reloaded.forAccount(history.viewer.value).accessTokenOrBootstrap())
+            account.value = accountA
+            waitFor("switched to A after refresh") { history.viewer.value.uid == accountA }
+            val returned = reloaded.forAccount(history.viewer.value)
+            assertEquals(rotated.accessToken, returned.accessTokenOrBootstrap())
+
+            reloaded.logout(accountA)
+            assertNull(returned.accessTokenOrBootstrap())
+            assertEquals("/v2/history/auth/logout", logouts.poll(5, TimeUnit.SECONDS))
+            account.value = accountB
+            waitFor("switched back to B") { history.viewer.value.uid == accountB }
+            assertEquals("ps_history_at_b", reloaded.forAccount(history.viewer.value).accessTokenOrBootstrap())
+            assertNull(store.forAccount(accountA).load())
+        } finally {
+            store.clear()
+            store.forAccount(accountA).clear()
+            store.forAccount(accountB).clear()
+            database.close()
+        }
+    }
+
     @Test
     fun incompleteAcceptedReceiptBacksOffAndRetriesTheSameMutation(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -138,7 +278,7 @@ class HistoryV2LoopbackInstrumentedTest {
             }
         } finally {
             account.value = 0L
-            tokens.clear()
+            tokens.forAccount(viewer.uid).clear()
             database.close()
         }
     }
@@ -650,11 +790,12 @@ class HistoryV2LoopbackInstrumentedTest {
                 isCloudHistoryConsentShown = false
             }
             val preferences = SettingsProvider { settings }
-            val tokens = TokenStore("pixshaft-history-loopback-$label").apply { clear() }
+            val store = TokenStore("pixshaft-history-loopback-$label").apply { clear() }
+            val tokens = store.forAccount(owner).apply { clear() }
             lateinit var sync: HistorySync
             val account = MutableStateFlow(owner)
             val history = BrowseHistory(db, preferences, Lazy { sync }, { account.value }, account)
-            val credentials = HistoryV2Credentials(history, origin) { tokens }
+            val credentials = HistoryV2Credentials(history, origin) { store }
             val retrofitTransport = HistoryV2Transport(credentials, origin)
             lateinit var devices: HistoryDeviceAccess
             sync = HistorySync(db, history, preferences, retrofitTransport, Lazy { devices })

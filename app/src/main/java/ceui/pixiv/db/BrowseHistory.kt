@@ -3,13 +3,13 @@
 package ceui.pixiv.db
 
 import android.content.Context
-import androidx.lifecycle.asFlow
 import ceui.lisa.database.AppDatabase
 import ceui.loxia.Novel
 import ceui.loxia.User
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.services.SettingsProvider
 import ceui.pixiv.session.SessionManager
+import ceui.pixiv.session.historyAccountUids
 import ceui.pixiv.ui.history.HistorySync
 import com.google.gson.Gson
 import com.google.gson.JsonParser
@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,7 +65,7 @@ class BrowseHistory internal constructor(
         settings,
         historySync,
         { sessionManager.loggedInUid },
-        sessionManager.loggedInAccount.asFlow().map { it?.user?.id ?: 0L },
+        sessionManager.loggedInAccount.historyAccountUids(),
     )
 
     private val db get() = database.get()

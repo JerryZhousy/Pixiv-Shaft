@@ -11,6 +11,7 @@ import ceui.pixiv.api.Client
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.api.model.MetaPage
 import ceui.pixiv.api.model.MetaSinglePage
+import ceui.pixiv.api.model.SingleIllustResponse
 import ceui.pixiv.api.model.WebIllustBody
 import ceui.pixiv.api.model.WebIllustPage
 import ceui.pixiv.api.model.WebIllustUrls
@@ -195,7 +196,9 @@ suspend fun fetchIllustViaWebApi(illustId: Long): Illust? {
             } else {
                 null
             }
-            body.toIllust(illustId, webPages)
+            body.toIllust(illustId, webPages).also {
+                Client.observeWorkHarvest(SingleIllustResponse(it))
+            }
         }
     } catch (ce: CancellationException) {
         throw ce

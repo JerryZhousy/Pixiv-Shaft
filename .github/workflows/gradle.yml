@@ -352,7 +352,7 @@ jobs:
         uses: actions/setup-java@v4.2.2
         with:
           java-version: '17'
-          distribution: 'adopt'
+          distribution: 'temurin'
       - *grant_gradlew
       - &restore_hosted_cache
         name: Restore classic Linux Gradle cache
@@ -647,7 +647,7 @@ jobs:
         uses: actions/setup-java@v4.2.2
         with:
           java-version: '17'
-          distribution: 'adopt'
+          distribution: 'temurin'
 
       - name: Restore classic Linux Gradle cache
         if: runner.os == 'Linux'
@@ -1003,7 +1003,7 @@ jobs:
         uses: actions/setup-java@v4.2.2
         with:
           java-version: '17'
-          distribution: 'adopt'
+          distribution: 'temurin'
 
       - name: Restore classic Linux Gradle cache
         if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'

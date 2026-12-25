@@ -100,7 +100,7 @@ jobs:
         if: steps.locked.outputs.refresh == 'true'
         with:
           java-version: '17'
-          distribution: 'adopt'
+          distribution: 'temurin'
 
       - name: Restore previous snapshot
         if: steps.locked.outputs.refresh == 'true'

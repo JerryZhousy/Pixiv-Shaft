@@ -116,6 +116,11 @@ internal fun NovelFeedFragment.showNovelCardMenu(
         item(getString(R.string.string_339), R.drawable.ic_file_download_black_24dp) {
             startNovelDownload(novel)
         }
+        if (showMarkLastViewedMenu) {
+            item(getString(R.string.following_mark_last_viewed_menu), R.drawable.ic_pin_filled_24) {
+                markNovelAsLastClicked(novel)
+            }
+        }
         val watchLaterLabel = getString(
             if (inWatchLater) R.string.watch_later_remove else R.string.watch_later_add
         )

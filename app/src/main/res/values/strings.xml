@@ -4472,6 +4472,31 @@
     <string name="pnr_add_blocked_hint" translatable="false">输入标签或通配符，例如 ntr、*兽人*</string>
     <string name="pnr_blocked_empty" translatable="false">当前没有生效的屏蔽标签规则</string>
     <string name="last_clicked_marker" translatable="false">📍 上次点击</string>
+    <string name="following_jump_last_viewed" translatable="false">跳转到上次点击的作品</string>
+    <string name="following_jump_last_viewed_empty" translatable="false">暂无本页浏览记录</string>
+    <string name="following_jump_last_viewed_searching" translatable="false">正在查找上次点击的作品…</string>
+    <string name="following_jump_last_viewed_not_found" translatable="false">当前列表中未找到上次点击的作品</string>
+    <string name="following_jump_last_viewed_not_found_after_pages" translatable="false">已查找后续 %1$d 页，仍未找到上次点击的作品</string>
+    <string name="following_jump_last_viewed_load_failed" translatable="false">加载更多失败，请稍后重试</string>
+    <string name="following_jump_last_viewed_cancelled" translatable="false">已取消查找</string>
+    <string name="following_jump_last_viewed_hidden" translatable="false">上次点击的作品当前已被隐藏</string>
+    <string name="following_jump_last_viewed_searching_page" translatable="false">已查找后续 %1$d 页（当前至 %2$s）</string>
+    <string name="following_jump_last_viewed_continue" translatable="false">继续查找</string>
+    <string name="following_jump_last_viewed_boundary_fallback" translatable="false">原锚点可能已删除或隐藏，已定位到 %1$s 附近</string>
+    <string name="following_mark_last_viewed_menu" translatable="false">标记看到这里</string>
+    <string name="following_mark_last_viewed_done" translatable="false">已标记「上次看到」到这里</string>
+    <string name="following_anchor_advanced_notice" translatable="false">已推进「上次看到」位置（跳过 %1$d 篇）</string>
+    <string name="following_anchor_advanced_short" translatable="false">已推进「上次看到」位置</string>
+    <string name="following_anchor_undo" translatable="false">撤销</string>
+    <string name="following_unread_divider_count" translatable="false">上次看到这里 · 上方 %1$d 篇未读</string>
+    <string name="following_unread_divider_boundary_count" translatable="false">上次看到时间点 · 上方 %1$d 篇未读</string>
+    <string name="following_unread_divider_caught_up" translatable="false">上次看到这里 · 已追到最新</string>
+    <string name="following_unread_divider_top" translatable="false">回到顶部</string>
+    <string name="following_date_today" translatable="false">今天</string>
+    <string name="following_date_yesterday" translatable="false">昨天</string>
+    <string name="following_date_header_fmt" translatable="false">%1$s · %2$d 篇</string>
+    <string name="following_refresh_guard_message" translatable="false">正在中途追更，回到顶部并刷新？</string>
+    <string name="following_refresh_guard_action" translatable="false">刷新</string>
 
     <!-- 已关注画师作品标记（#1417）与关注库全局检索（#1418） -->
     <string name="show_followed_author_badge_setting">标记已关注画师的作品</string>

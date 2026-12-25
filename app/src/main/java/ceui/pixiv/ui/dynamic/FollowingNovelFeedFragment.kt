@@ -4,22 +4,32 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.viewbinding.ViewBinding
 import ceui.lisa.R
 import ceui.lisa.activities.Shaft
 import ceui.lisa.helper.IllustNovelFilter
 import ceui.lisa.databinding.FragmentToolbarFeedBinding
+import ceui.lisa.databinding.ItemFollowingDateHeaderBinding
+import ceui.lisa.databinding.ItemFollowingUnreadDividerBinding
 import ceui.lisa.utils.Params
 import ceui.pixiv.witstudio.theme.V3Palette
+import ceui.pixiv.witstudio.theme.dpF
 import ceui.pixiv.api.Client
 import ceui.loxia.Novel
 import ceui.pixiv.feeds.FeedItem
+import ceui.pixiv.feeds.FeedRenderer
+import ceui.pixiv.feeds.FeedUiState
+import ceui.pixiv.feeds.feedRenderer
 import ceui.pixiv.feeds.pixiv.pixivFeedSource
 import ceui.pixiv.feeds.feedViewModels
 import ceui.pixiv.ui.common.NovelFeedFragment
 import ceui.pixiv.ui.common.NovelFeedItem
 import ceui.pixiv.ui.common.observeR18FilterChanges
 import ceui.pixiv.ui.common.setUpToolbar
+import com.google.android.material.snackbar.Snackbar
 
 /**
  * 「关注画师的最新小说」列表（feeds 框架版，替代 legacy FragmentNewNovels + NewNovelRepo）。
@@ -106,6 +116,112 @@ class FollowingNovelFeedFragment : NovelFeedFragment() {
         binding.toolbarTitle.setText(R.string.string_197) // 关注者的最新小说
     }
 
+    // 动态页切换筛选范围只更新 restrictViewModel（不改 arguments），锚点 key 需跟随当前筛选范围；
+    // 默认 restrict=all 时结果与原 arguments 拼出的 key 完全一致，保留已存记录。
+    override val lastClickedPageKey: String
+        get() = "${javaClass.name}:restrict=${restrictViewModel.restrict}"
+
+    private var dimmedNovelIds: Set<Long> = emptySet()
+
+    // 关注作者新作按发布时间倒序排列，「上次点击」只往更新的作品推进，点回旧作不倒退锚点。
+    override val lastClickedOnlyAdvanceNewer: Boolean = true
+
+    // 收藏某篇新作时同步推进锚点（仍受 lastClickedOnlyAdvanceNewer 约束）。
+    override val bookmarkAdvancesLastClicked: Boolean = true
+
+    // 一键跳转时把锚点卡片贴近视口底缘，让屏幕上方留给未读新作。
+    override val jumpAlignsAnchorToBottom: Boolean = true
+
+    // 弱化锚点以下（已看过区间）的卡片，突出未读边界。
+    override val dimItemsBelowLastClicked: Boolean = true
+
+    // 支持长按菜单手动「标记看到这里」。
+    override val showMarkLastViewedMenu: Boolean = true
+
+    override fun isNovelBelowLastClicked(novel: Novel): Boolean = novel.id in dimmedNovelIds
+
+    override fun onLastClickedChanged() {
+        rerenderFeedState()
+    }
+
+    override fun transformDisplayItems(
+        visibleItems: List<FeedItem>,
+        state: FeedUiState,
+    ): List<FeedItem> {
+        val todayLabel = if (isAdded) getString(R.string.following_date_today) else "今天"
+        val yesterdayLabel = if (isAdded) getString(R.string.following_date_yesterday) else "昨天"
+        val plan = buildFollowingDisplayPlan(
+            visibleItems = visibleItems,
+            anchorId = currentLastClickedNovelId(),
+            anchorTimeMs = currentLastClickedTimeMs(),
+            todayLabel = todayLabel,
+            yesterdayLabel = yesterdayLabel,
+        )
+        dimmedNovelIds = plan.dimmedNovelIds
+        return plan.items
+    }
+
+    override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> = listOf(
+        novelCardRenderer(),
+        followingDateHeaderRenderer(),
+        followingUnreadDividerRenderer(),
+    )
+
+    private fun followingDateHeaderRenderer() = feedRenderer<FollowingDateHeaderItem, ItemFollowingDateHeaderBinding>(
+        inflate = ItemFollowingDateHeaderBinding::inflate,
+        fullSpan = true,
+    ) { cell ->
+        val item = cell.item
+        val ctx = cell.binding.root.context
+        val palette = V3Palette.from(ctx)
+        cell.binding.dateHeaderText.text = ctx.getString(
+            R.string.following_date_header_fmt,
+            item.label,
+            item.count,
+        )
+        cell.binding.dateHeaderLine.setBackgroundColor(palette.alpha15)
+    }
+
+    private fun followingUnreadDividerRenderer() = feedRenderer<FollowingUnreadDividerItem, ItemFollowingUnreadDividerBinding>(
+        inflate = ItemFollowingUnreadDividerBinding::inflate,
+        fullSpan = true,
+        create = { cell ->
+            cell.binding.unreadDividerTopAction.setOnClickListener { scrollToTop() }
+        },
+    ) { cell ->
+        val item = cell.item
+        val ctx = cell.binding.root.context
+        val palette = V3Palette.from(ctx)
+        cell.binding.unreadDividerLabel.text = when {
+            item.unreadCount <= 0 -> ctx.getString(R.string.following_unread_divider_caught_up)
+            item.exactMatch -> ctx.getString(R.string.following_unread_divider_count, item.unreadCount)
+            else -> ctx.getString(R.string.following_unread_divider_boundary_count, item.unreadCount)
+        }
+        cell.binding.unreadDividerLabel.background = palette.pillSecondary(ctx.dpF(999f))
+        cell.binding.unreadDividerLabel.setTextColor(palette.textAccent)
+        cell.binding.dividerLineStart.setBackgroundColor(palette.alpha20)
+        cell.binding.dividerLineEnd.setBackgroundColor(palette.alpha20)
+        cell.binding.unreadDividerTopAction.isVisible = item.unreadCount > 0
+        cell.binding.unreadDividerTopAction.setTextColor(palette.textAccent)
+    }
+
+    /** 列表已滚到较深位置（正在中途追更）时返回 true，供宿主拦截误触刷新。 */
+    fun isScrolledDeepForRefreshGuard(): Boolean {
+        if (!hasFeedView) return false
+        val lm = feedBinding.feedListView.layoutManager as? LinearLayoutManager ?: return false
+        return lm.findFirstVisibleItemPosition() >= REFRESH_GUARD_FIRST_VISIBLE_THRESHOLD
+    }
+
+    /** 中途追更时点到底栏「动态」再点刷新，先用 Snackbar 二次确认，避免瞬间丢失进度。 */
+    fun confirmRefreshFromDeepScroll() {
+        val root = view ?: return
+        Snackbar.make(root, R.string.following_refresh_guard_message, Snackbar.LENGTH_LONG)
+            .setAction(R.string.following_refresh_guard_action) {
+                forceRefresh()
+            }
+            .show()
+    }
+
     /**
      * 切筛选范围（宿主筛选条选中另一项时调）。对齐 legacy FragmentNewNovels.setRestrict：
      * **变了才重拉**，没变是 no-op。
@@ -113,6 +229,8 @@ class FollowingNovelFeedFragment : NovelFeedFragment() {
     fun setRestrict(restrict: String) {
         if (restrictViewModel.restrict == restrict) return
         restrictViewModel.restrict = restrict
+        cancelJumpToLastClicked()
+        reloadLastClickedNovel()
         // forceRefresh 在 view 未创建时安全 no-op：此时首屏也还没拉过，
         // 会自然用上面刚写进去的新 restrict
         forceRefresh()
@@ -132,6 +250,7 @@ class FollowingNovelFeedFragment : NovelFeedFragment() {
     companion object {
         const val ARG_SHOW_TOOLBAR = "show_toolbar"
         const val ARG_RESTRICT = "restrict"
+        private const val REFRESH_GUARD_FIRST_VISIBLE_THRESHOLD = 6
 
         @JvmStatic
         @JvmOverloads

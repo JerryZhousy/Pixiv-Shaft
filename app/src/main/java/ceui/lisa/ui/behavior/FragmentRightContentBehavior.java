@@ -66,6 +66,18 @@ public class FragmentRightContentBehavior extends CoordinatorLayout.Behavior<Vie
         }
     }
 
+    /** 若推荐用户头部仍展开，收起到筛选条吸顶停靠位，给跳转到的目标作品留出完整视口。 */
+    public void ensureDocked() {
+        if (contentView == null) {
+            return;
+        }
+        float recmdHeight = getRecmdHeight();
+        if (contentView.getTranslationY() > -recmdHeight) {
+            stopAutoScroll();
+            startAutoScroll((int) contentView.getTranslationY(), (int) -recmdHeight, 240);
+        }
+    }
+
     private float getRecmdHeight() {
         return Math.max(0f, headerHeight - topOverlayHeightPx);
     }

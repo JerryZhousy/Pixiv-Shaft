@@ -1,7 +1,6 @@
 package ceui.pixiv.pnr
 
 import android.content.Context
-import ceui.lisa.activities.Shaft
 import ceui.lisa.database.AppDatabase
 import ceui.lisa.helper.IllustNovelFilter
 import ceui.loxia.Novel
@@ -17,10 +16,15 @@ import ceui.pixiv.db.mirror.BookmarkShelf
 import ceui.pixiv.db.mirror.MirrorContentType
 import ceui.pixiv.db.mirror.MirrorRestrict
 import ceui.pixiv.feeds.pixiv.replayNextUrl
+import ceui.pixiv.services.SettingsProvider
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.ui.common.NovelMuteStore
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
 import com.google.gson.Gson
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -113,16 +117,29 @@ private class AppApiPnrGateway(
         )
 
     override fun localFollowedUserIds(context: Context): Set<Long> {
-        if (!Shaft.sSettings.isBookmarkMirrorEnabled) return emptySet()
+        val appCtx = context.applicationContext
+        val mirrorEnabled = runCatching {
+            EntryPointAccessors.fromApplication(appCtx, PnrSettingsEntryPoint::class.java)
+                .settingsProvider()
+                .current()
+                ?.isBookmarkMirrorEnabled == true
+        }.getOrDefault(false)
+        if (!mirrorEnabled) return emptySet()
         val uid = selfUserId
         if (uid <= 0L) return emptySet()
         return runCatching {
-            val dao = AppDatabase.getAppDatabase(context.applicationContext).bookmarkMirrorDao()
+            val dao = AppDatabase.getAppDatabase(appCtx).bookmarkMirrorDao()
             val pub = BookmarkShelf(uid, MirrorContentType.USER, MirrorRestrict.PUBLIC).key
             val pri = BookmarkShelf(uid, MirrorContentType.USER, MirrorRestrict.PRIVATE).key
             dao.followedUserIds(pub, pri).toSet()
         }.getOrDefault(emptySet())
     }
+}
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface PnrSettingsEntryPoint {
+    fun settingsProvider(): SettingsProvider
 }
 
 data class PnrFetchReport(

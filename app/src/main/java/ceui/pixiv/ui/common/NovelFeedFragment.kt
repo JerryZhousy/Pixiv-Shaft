@@ -14,9 +14,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
+import com.google.android.material.snackbar.Snackbar
 import ceui.lisa.R
 import ceui.lisa.activities.Shaft
 import ceui.lisa.activities.TemplateActivity
@@ -43,8 +46,11 @@ import ceui.pixiv.feeds.FeedItem
 import ceui.pixiv.feeds.FeedNovelSkeletonView
 import ceui.pixiv.feeds.FeedRenderer
 import ceui.pixiv.feeds.FeedSkeletonView
+import ceui.pixiv.feeds.FeedUiState
 import ceui.pixiv.feeds.FeedViewModel
+import ceui.pixiv.feeds.LoadState
 import ceui.pixiv.feeds.feedRenderer
+import ceui.pixiv.feeds.scrollFeedItemToOffset
 import ceui.pixiv.ui.novel.NovelSeriesFragment
 import ceui.pixiv.ui.novel.novelCoverMasterUrl
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
@@ -62,6 +68,9 @@ import com.bumptech.glide.RequestManager
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.bumptech.glide.request.RequestOptions.bitmapTransform
 import timber.log.Timber
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import ceui.pixiv.ui.navigation.TemplateRoute
 import ceui.pixiv.ui.translate.appTranslateTargetLang
 import ceui.pixiv.ui.translate.currentTranslator
@@ -96,6 +105,92 @@ private data class NovelImageRequestKey(
 private const val NOVEL_SPOILER_BLUR_RADIUS = 25
 private const val NOVEL_SPOILER_BLUR_SAMPLING = 3
 private const val NOVEL_CARD_EXPORT_TAG = "NovelCardExportSheet"
+private const val MAX_JUMP_SEARCH_PAGES = 15
+private const val TIMESTAMP_EARLY_STOP_MARGIN_MS = 2L * 60L * 60L * 1000L
+private const val ANCHOR_UNDO_SKIP_THRESHOLD = 5
+private const val BELOW_ANCHOR_ALPHA = 0.58f
+
+internal fun parseNovelCreateDateMs(createDate: String?): Long? {
+    if (createDate.isNullOrBlank()) return null
+    return runCatching { OffsetDateTime.parse(createDate).toInstant().toEpochMilli() }.getOrNull()
+}
+
+internal fun computeSkippedUnreadCount(
+    prevId: Long?,
+    tappedId: Long,
+    items: List<FeedItem>,
+): Int? {
+    if (prevId == null || prevId <= 0L) return null
+    val prevIndex = items.indexOfFirst { it is NovelFeedItem && it.novel.id == prevId }
+    val tappedIndex = items.indexOfFirst { it is NovelFeedItem && it.novel.id == tappedId }
+    if (prevIndex < 0 || tappedIndex < 0 || tappedIndex >= prevIndex) return null
+    return (prevIndex - tappedIndex).coerceAtLeast(0)
+}
+
+internal fun findCrossedTimestampBoundary(
+    items: List<FeedItem>,
+    anchorTimeMs: Long?,
+    marginMs: Long = TIMESTAMP_EARLY_STOP_MARGIN_MS,
+): Novel? {
+    if (anchorTimeMs == null || anchorTimeMs <= 0L) return null
+    val lastNovel = items.asReversed().firstNotNullOfOrNull { (it as? NovelFeedItem)?.takeIf { n -> !n.hidden }?.novel }
+        ?: return null
+    val lastMs = parseNovelCreateDateMs(lastNovel.create_date) ?: return null
+    if (lastMs >= anchorTimeMs - marginMs) return null
+    return findNearestBoundaryNovel(items, anchorTimeMs)
+}
+
+internal fun findNearestBoundaryNovel(
+    items: List<FeedItem>,
+    anchorTimeMs: Long?,
+): Novel? {
+    if (anchorTimeMs == null || anchorTimeMs <= 0L) return null
+    val visible = items.mapNotNull { (it as? NovelFeedItem)?.takeIf { n -> !n.hidden }?.novel }
+    if (visible.isEmpty()) return null
+    return visible.firstOrNull { novel ->
+        val ms = parseNovelCreateDateMs(novel.create_date)
+        ms != null && ms <= anchorTimeMs
+    } ?: visible.last()
+}
+
+private fun formatOldestLoadedDateLabel(items: List<FeedItem>): String {
+    val lastMs = items.asReversed()
+        .firstNotNullOfOrNull { (it as? NovelFeedItem)?.novel?.create_date?.let(::parseNovelCreateDateMs) }
+    return formatShortDateLabel(lastMs)
+}
+
+private fun formatShortDateLabel(epochMs: Long?): String {
+    if (epochMs == null || epochMs <= 0L) return "当前页末尾"
+    val date = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+    return "${date.monthValue}月${date.dayOfMonth}日"
+}
+
+/**
+ * 时间倒序流里判定本次点击是否比已有锚点更新：
+ * 1. 无旧锚点 → 允许；
+ * 2. 点击的就是旧锚点 → 跳过；
+ * 3. 旧锚点与本次点击均在当前已加载列表内 → 以列表顺序为准（下标更小 = 更新）；
+ * 4. 旧锚点不在当前列表内 → 优先比较发布时间戳，缺失或相同时兜底比较作品 ID。
+ */
+internal fun shouldAdvanceLastClicked(
+    prevId: Long?,
+    tapped: Novel,
+    items: List<FeedItem>,
+    prevCreateDateMs: Long? = null,
+): Boolean {
+    if (prevId == null || prevId <= 0L) return true
+    if (tapped.id == prevId) return false
+    val prevIndex = items.indexOfFirst { it is NovelFeedItem && it.novel.id == prevId }
+    val tappedIndex = items.indexOfFirst { it is NovelFeedItem && it.novel.id == tapped.id }
+    if (prevIndex >= 0 && tappedIndex >= 0) {
+        return tappedIndex < prevIndex
+    }
+    val tappedMs = parseNovelCreateDateMs(tapped.create_date)
+    if (tappedMs != null && prevCreateDateMs != null && prevCreateDateMs > 0L && tappedMs != prevCreateDateMs) {
+        return tappedMs > prevCreateDateMs
+    }
+    return tapped.id > prevId
+}
 
 /** 小说列表页“下载这一篇”的待确认请求，跨旋转保留在 Fragment ViewModel 中。 */
 class NovelDownloadRequestViewModel : ViewModel() {
@@ -210,7 +305,386 @@ abstract class NovelFeedFragment(
             return if (tag.isEmpty()) javaClass.name else "${javaClass.name}:$tag"
         }
 
+    /** 是否要求「上次点击」锚点只往更新的作品推进（时间倒序流如关注作者新作覆写为 true）。 */
+    protected open val lastClickedOnlyAdvanceNewer: Boolean
+        get() = false
+
+    /** 收藏作品时是否同步推进「上次点击」锚点（关注作者新作覆写为 true）。 */
+    protected open val bookmarkAdvancesLastClicked: Boolean
+        get() = false
+
+    /** 跳转到锚点时是否将锚点卡片贴近视口底缘，让屏幕上方留给未读新作。 */
+    protected open val jumpAlignsAnchorToBottom: Boolean
+        get() = false
+
+    /** 是否弱化锚点以下（已看过区间）的卡片。 */
+    protected open val dimItemsBelowLastClicked: Boolean
+        get() = false
+
+    /** 是否在长按菜单中显示「标记看到这里」。 */
+    internal open val showMarkLastViewedMenu: Boolean
+        get() = false
+
+    /** 子类覆写：某张卡片是否位于锚点以下（供弱化渲染使用）。 */
+    protected open fun isNovelBelowLastClicked(novel: Novel): Boolean = false
+
+    /** 子类覆写：锚点发生变化时同步刷新分隔线 / 弱化集合。 */
+    protected open fun onLastClickedChanged() {}
+
+    protected fun currentLastClickedNovelId(): Long? = lastClickedNovelId
+
+    protected fun currentLastClickedTimeMs(): Long? {
+        val ctx = context?.applicationContext ?: return null
+        return ceui.pixiv.pnr.PnrStore.getLastClickedNovelTimeMs(ctx, lastClickedPageKey)
+    }
+
+    protected fun restoreLastClickedNovel(prevId: Long?, prevTimeMs: Long?) {
+        val ctx = context?.applicationContext ?: return
+        val currentId = lastClickedNovelId
+        lastClickedNovelId = prevId
+        if (prevId != null && prevId > 0L) {
+            ceui.pixiv.pnr.PnrStore.setLastClickedNovelId(ctx, lastClickedPageKey, prevId, prevTimeMs)
+        } else {
+            ceui.pixiv.pnr.PnrStore.clearLastClickedNovel(ctx, lastClickedPageKey)
+        }
+        onLastClickedChanged()
+        notifyLastClickedVisualsChanged(currentId, prevId)
+        notifyLastClickedStateChanged()
+    }
+
+    internal fun markNovelAsLastClicked(novel: Novel) {
+        val novelId = novel.id
+        if (novelId <= 0L) return
+        val ctx = context?.applicationContext ?: return
+        val prevId = lastClickedNovelId
+        val prevTimeMs = ceui.pixiv.pnr.PnrStore.getLastClickedNovelTimeMs(ctx, lastClickedPageKey)
+        val tappedTimeMs = parseNovelCreateDateMs(novel.create_date)
+        lastClickedNovelId = novelId
+        ceui.pixiv.pnr.PnrStore.setLastClickedNovelId(ctx, lastClickedPageKey, novelId, tappedTimeMs)
+        onLastClickedChanged()
+        notifyLastClickedVisualsChanged(prevId, novelId)
+        notifyLastClickedStateChanged()
+        if (prevId != novelId) {
+            showAnchorUndoSnackbar(
+                message = getString(R.string.following_mark_last_viewed_done),
+                prevId = prevId,
+                prevTimeMs = prevTimeMs,
+            )
+        } else {
+            Common.showToast(R.string.following_mark_last_viewed_done)
+        }
+    }
+
+    private fun notifyLastClickedVisualsChanged(prevId: Long?, nextId: Long?) {
+        if (dimItemsBelowLastClicked) {
+            rebindAllNovelCards(PAYLOAD_NOVEL_LAST_CLICKED)
+            return
+        }
+        if (prevId != null && prevId != nextId) {
+            rebindNovelCardWithPayload(prevId, PAYLOAD_NOVEL_LAST_CLICKED)
+        }
+        if (nextId != null) {
+            rebindNovelCardWithPayload(nextId, PAYLOAD_NOVEL_LAST_CLICKED)
+        }
+    }
+
+    private fun showAnchorUndoSnackbar(
+        message: String,
+        prevId: Long?,
+        prevTimeMs: Long?,
+    ) {
+        val root = view ?: return
+        Snackbar.make(root, message, Snackbar.LENGTH_LONG)
+            .setAction(R.string.following_anchor_undo) {
+                restoreLastClickedNovel(prevId, prevTimeMs)
+            }
+            .show()
+    }
+
     private var lastClickedNovelId: Long? = null
+    private var lastClickedStateListener: Runnable? = null
+    private var jumpSearchJob: Job? = null
+    private var pendingJumpNovelId: Long? = null
+    private var pendingJumpBeforeScroll: Runnable? = null
+
+    fun setOnLastClickedStateChangedListener(listener: Runnable?) {
+        lastClickedStateListener = listener
+    }
+
+    fun hasLastClickedNovel(): Boolean = lastClickedNovelId != null
+
+    fun isJumpingToLastClicked(): Boolean = jumpSearchJob?.isActive == true
+
+    private fun notifyLastClickedStateChanged() {
+        lastClickedStateListener?.run()
+    }
+
+    protected fun reloadLastClickedNovel() {
+        val ctx = context?.applicationContext ?: return
+        val prev = lastClickedNovelId
+        lastClickedNovelId = ceui.pixiv.pnr.PnrStore.getLastClickedNovelId(ctx, lastClickedPageKey)
+        onLastClickedChanged()
+        notifyLastClickedVisualsChanged(prev, lastClickedNovelId)
+        notifyLastClickedStateChanged()
+    }
+
+    fun cancelJumpToLastClicked() {
+        val wasActive = jumpSearchJob?.isActive == true
+        jumpSearchJob?.cancel()
+        jumpSearchJob = null
+        pendingJumpNovelId = null
+        pendingJumpBeforeScroll = null
+        if (wasActive) {
+            notifyLastClickedStateChanged()
+        }
+    }
+
+    /**
+     * 一键滚动到本页上次点击的小说卡片位置：
+     * - 已加载在当前列表中：立刻滚动到位（关注新作模式贴底露出上方未读）并轻弹高亮；
+     * - 尚未加载到：自动顺着分页追查；若已有发布时间且翻过该时间点则早停并落到边界作品；
+     *   达到单批页数上限后给出「继续查找」按钮。
+     */
+    @JvmOverloads
+    fun jumpToLastClickedNovel(beforeScroll: Runnable? = null) {
+        if (!hasFeedView) return
+        if (jumpSearchJob?.isActive == true) {
+            cancelJumpToLastClicked()
+            Common.showToast(R.string.following_jump_last_viewed_cancelled)
+            return
+        }
+        val targetId = lastClickedNovelId
+        if (targetId == null || targetId <= 0L) {
+            Common.showToast(R.string.following_jump_last_viewed_empty)
+            return
+        }
+        val anchorTimeMs = currentLastClickedTimeMs()
+        val state = feedViewModel.uiState.value
+        val matchedItem = state.items.firstOrNull { it is NovelFeedItem && it.novel.id == targetId }
+        if (matchedItem != null) {
+            if (matchedItem.hidden) {
+                Common.showToast(R.string.following_jump_last_viewed_hidden)
+                return
+            }
+            if (!scrollToLoadedNovel(targetId, beforeScroll)) {
+                pendingJumpNovelId = targetId
+                pendingJumpBeforeScroll = beforeScroll
+            }
+            return
+        }
+        val boundaryNow = findCrossedTimestampBoundary(state.items, anchorTimeMs)
+        if (boundaryNow != null) {
+            jumpToBoundaryFallback(boundaryNow, anchorTimeMs, beforeScroll)
+            return
+        }
+        if (state.reachedEnd) {
+            val fallback = findNearestBoundaryNovel(state.items, anchorTimeMs)
+            if (fallback != null) {
+                jumpToBoundaryFallback(fallback, anchorTimeMs, beforeScroll)
+            } else {
+                Common.showToast(R.string.following_jump_last_viewed_not_found)
+            }
+            return
+        }
+        if (state.refresh is LoadState.Loading) {
+            return
+        }
+        startJumpSearch(targetId, anchorTimeMs, beforeScroll)
+    }
+
+    private fun startJumpSearch(
+        targetId: Long,
+        anchorTimeMs: Long?,
+        beforeScroll: Runnable?,
+    ) {
+        Common.showToast(R.string.following_jump_last_viewed_searching)
+        pendingJumpNovelId = null
+        pendingJumpBeforeScroll = null
+        var pagesLoaded = 0
+        var waitingForAppend = false
+        var sawInitialRefreshIdle = feedViewModel.uiState.value.refresh !is LoadState.Loading
+
+        jumpSearchJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                feedViewModel.uiState.collect { state ->
+                    if (state.refresh is LoadState.Loading) {
+                        if (sawInitialRefreshIdle) {
+                            finishJumpSearch()
+                            return@collect
+                        }
+                        return@collect
+                    }
+                    sawInitialRefreshIdle = true
+
+                    val found = state.items.firstOrNull { it is NovelFeedItem && it.novel.id == targetId }
+                    if (found != null) {
+                        if (found.hidden) {
+                            finishJumpSearch()
+                            Common.showToast(R.string.following_jump_last_viewed_hidden)
+                            return@collect
+                        }
+                        finishJumpSearch()
+                        if (!scrollToLoadedNovel(targetId, beforeScroll)) {
+                            pendingJumpNovelId = targetId
+                            pendingJumpBeforeScroll = beforeScroll
+                        }
+                        return@collect
+                    }
+
+                    val crossedBoundary = findCrossedTimestampBoundary(state.items, anchorTimeMs)
+                    if (crossedBoundary != null) {
+                        finishJumpSearch()
+                        jumpToBoundaryFallback(crossedBoundary, anchorTimeMs, beforeScroll)
+                        return@collect
+                    }
+
+                    if (state.append is LoadState.Loading) {
+                        waitingForAppend = true
+                        return@collect
+                    }
+                    if (state.append is LoadState.Error) {
+                        finishJumpSearch()
+                        Common.showToast(R.string.following_jump_last_viewed_load_failed)
+                        return@collect
+                    }
+                    if (state.reachedEnd) {
+                        finishJumpSearch()
+                        val fallback = findNearestBoundaryNovel(state.items, anchorTimeMs)
+                        if (fallback != null) {
+                            jumpToBoundaryFallback(fallback, anchorTimeMs, beforeScroll)
+                        } else {
+                            Common.showToast(R.string.following_jump_last_viewed_not_found)
+                        }
+                        return@collect
+                    }
+                    if (waitingForAppend) {
+                        waitingForAppend = false
+                        pagesLoaded++
+                        if (pagesLoaded >= MAX_JUMP_SEARCH_PAGES) {
+                            finishJumpSearch()
+                            val dateText = formatOldestLoadedDateLabel(state.items)
+                            val root = view
+                            if (root != null) {
+                                Snackbar.make(
+                                    root,
+                                    getString(
+                                        R.string.following_jump_last_viewed_searching_page,
+                                        pagesLoaded,
+                                        dateText,
+                                    ),
+                                    Snackbar.LENGTH_LONG,
+                                )
+                                    .setAction(R.string.following_jump_last_viewed_continue) {
+                                        startJumpSearch(targetId, anchorTimeMs, beforeScroll)
+                                    }
+                                    .show()
+                            } else {
+                                Common.showToast(
+                                    getString(
+                                        R.string.following_jump_last_viewed_not_found_after_pages,
+                                        pagesLoaded,
+                                    ),
+                                )
+                            }
+                            return@collect
+                        }
+                    }
+                    if (!state.hasLoadedOnce) return@collect
+                    waitingForAppend = true
+                    if (state.appendPaused) {
+                        feedViewModel.continueAppend()
+                    } else {
+                        feedViewModel.loadMore()
+                    }
+                    if (feedViewModel.uiState.value.append !is LoadState.Loading) {
+                        finishJumpSearch()
+                        Common.showToast(R.string.following_jump_last_viewed_not_found)
+                    }
+                }
+            } finally {
+                jumpSearchJob = null
+                notifyLastClickedStateChanged()
+            }
+        }
+        notifyLastClickedStateChanged()
+    }
+
+    private fun jumpToBoundaryFallback(
+        boundaryNovel: Novel,
+        anchorTimeMs: Long?,
+        beforeScroll: Runnable?,
+    ) {
+        if (!scrollToLoadedNovel(boundaryNovel.id, beforeScroll)) {
+            pendingJumpNovelId = boundaryNovel.id
+            pendingJumpBeforeScroll = beforeScroll
+        }
+        val dateText = formatShortDateLabel(anchorTimeMs ?: parseNovelCreateDateMs(boundaryNovel.create_date))
+        Common.showToast(getString(R.string.following_jump_last_viewed_boundary_fallback, dateText))
+    }
+
+    private fun finishJumpSearch() {
+        val job = jumpSearchJob
+        jumpSearchJob = null
+        job?.cancel()
+        notifyLastClickedStateChanged()
+    }
+
+    private fun scrollToLoadedNovel(targetId: Long, beforeScroll: Runnable?): Boolean {
+        if (!hasFeedView) return false
+        val adapter = feedAdapter ?: return false
+        val pos = adapter.currentList.indexOfFirst {
+            it is NovelFeedItem && it.novel.id == targetId
+        }
+        if (pos < 0) return false
+        beforeScroll?.run()
+        val listView = feedBinding.feedListView
+        listView.stopScroll()
+        val visibleHeight = (listView.height - listView.paddingTop - listView.paddingBottom).coerceAtLeast(0)
+        if (jumpAlignsAnchorToBottom && listView.layoutManager is LinearLayoutManager && visibleHeight > 0) {
+            val estimatedPeek = listView.context.dp(156).coerceAtMost(visibleHeight / 2)
+            val initialOffset = (visibleHeight - estimatedPeek).coerceAtLeast(0)
+            listView.scrollFeedItemToOffset(pos, initialOffset)
+            listView.post {
+                if (!hasFeedView) return@post
+                val rv = feedBinding.feedListView
+                val holder = rv.findViewHolderForAdapterPosition(pos)
+                if (holder != null) {
+                    val h = holder.itemView.height
+                    val refinedOffset = (visibleHeight - h).coerceAtLeast(0)
+                    if (h > 0 && kotlin.math.abs(refinedOffset - initialOffset) > rv.context.dp(8)) {
+                        rv.scrollFeedItemToOffset(pos, refinedOffset)
+                    }
+                }
+                rv.highlightItemAt(pos, triesLeft = 6, scale = 1.02f, durationMs = 180L)
+            }
+        } else {
+            listView.scrollFeedItemToOffset(pos, 0)
+            listView.post {
+                if (hasFeedView) {
+                    feedBinding.feedListView.highlightItemAt(
+                        pos,
+                        triesLeft = 6,
+                        scale = 1.02f,
+                        durationMs = 180L,
+                    )
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onListCommitted(state: FeedUiState) {
+        super.onListCommitted(state)
+        val targetId = pendingJumpNovelId ?: return
+        val beforeScroll = pendingJumpBeforeScroll
+        if (scrollToLoadedNovel(targetId, beforeScroll)) {
+            pendingJumpNovelId = null
+            pendingJumpBeforeScroll = null
+        } else if (state.items.none { it is NovelFeedItem && it.novel.id == targetId }) {
+            pendingJumpNovelId = null
+            pendingJumpBeforeScroll = null
+        }
+    }
 
     /** 本页是否允许显示「已关注作者」标识（#1417）；画师作品页与关注动态页覆写为 false。 */
     internal open val showFollowedAuthorMarker: Boolean
@@ -237,6 +711,8 @@ abstract class NovelFeedFragment(
             requireContext().applicationContext,
             lastClickedPageKey,
         )
+        onLastClickedChanged()
+        notifyLastClickedStateChanged()
         pruneCollapsedPnrCards()
         pinHostGlide(novelGlide)
         // 其它列表/详情页收藏某小说 → 事件回流本列表（双向同步）
@@ -259,6 +735,11 @@ abstract class NovelFeedFragment(
                 )
             }
         }
+    }
+
+    override fun onDestroyView() {
+        cancelJumpToLastClicked()
+        super.onDestroyView()
     }
 
     override fun onResume() {
@@ -326,7 +807,7 @@ abstract class NovelFeedFragment(
                 // 已屏蔽的卡：点一下 = 取消屏蔽，再点才打开（对齐插画卡）。不直接打开——
                 // 否则「屏蔽」等于没屏蔽，手一滑就把刚盖住的东西整屏铺开了。
                 unmuteOr(tapped.novel) {
-                    recordLastClickedNovel(tapped.novel.id)
+                    recordLastClickedNovel(tapped.novel)
                     openNovelDetail(tapped.novel.id)
                 }
             }
@@ -544,21 +1025,62 @@ abstract class NovelFeedFragment(
             b.lastClickedBadge.background = palette.pillSecondary(b.root.context.dpF(8f))
             b.lastClickedBadge.setTextColor(palette.textAccent)
         }
+        bindNovelCardDim(b, novel)
     }
 
-    private fun recordLastClickedNovel(novelId: Long) {
+    private fun bindNovelCardDim(b: RecyNovelBinding, novel: Novel) {
+        val dim = dimItemsBelowLastClicked && isNovelBelowLastClicked(novel)
+        b.novelCardContent.alpha = if (dim) BELOW_ANCHOR_ALPHA else 1f
+    }
+
+    private fun recordLastClickedNovel(novel: Novel) {
+        val novelId = novel.id
         if (novelId <= 0L) return
+        val appCtx = requireContext().applicationContext
         val prev = lastClickedNovelId
+        val prevTimeMs = ceui.pixiv.pnr.PnrStore.getLastClickedNovelTimeMs(
+            appCtx,
+            lastClickedPageKey,
+        )
+        val rawItems = feedViewModel.uiState.value.items
+        if (lastClickedOnlyAdvanceNewer) {
+            if (!shouldAdvanceLastClicked(
+                    prevId = prev,
+                    tapped = novel,
+                    items = rawItems,
+                    prevCreateDateMs = prevTimeMs,
+                )
+            ) {
+                return
+            }
+        }
+        val skippedCount = computeSkippedUnreadCount(prev, novelId, rawItems)
+        val tappedTimeMs = parseNovelCreateDateMs(novel.create_date)
         lastClickedNovelId = novelId
         ceui.pixiv.pnr.PnrStore.setLastClickedNovelId(
-            requireContext().applicationContext,
+            appCtx,
             lastClickedPageKey,
             novelId,
+            tappedTimeMs,
         )
-        if (prev != null && prev != novelId) {
-            rebindNovelCardWithPayload(prev, PAYLOAD_NOVEL_LAST_CLICKED)
+        onLastClickedChanged()
+        notifyLastClickedVisualsChanged(prev, novelId)
+        notifyLastClickedStateChanged()
+        if (lastClickedOnlyAdvanceNewer && prev != null && prev != novelId) {
+            if (skippedCount != null && skippedCount >= ANCHOR_UNDO_SKIP_THRESHOLD) {
+                showAnchorUndoSnackbar(
+                    message = getString(R.string.following_anchor_advanced_notice, skippedCount),
+                    prevId = prev,
+                    prevTimeMs = prevTimeMs,
+                )
+            } else if (skippedCount == null) {
+                showAnchorUndoSnackbar(
+                    message = getString(R.string.following_anchor_advanced_short),
+                    prevId = prev,
+                    prevTimeMs = prevTimeMs,
+                )
+            }
         }
-        rebindNovelCardWithPayload(novelId, PAYLOAD_NOVEL_LAST_CLICKED)
     }
 
     private fun rebindNovelCardWithPayload(novelId: Long, payload: Any) {
@@ -885,10 +1407,14 @@ abstract class NovelFeedFragment(
 
     private fun observePnrMarksRevision() {
         lastPnrMarksRevision = ceui.pixiv.pnr.PnrStore.marksRevision
-        ceui.pixiv.pnr.PnrStore.marksRevisionLive.observe(viewLifecycleOwner) { revision ->
-            if (revision == lastPnrMarksRevision) return@observe
-            lastPnrMarksRevision = revision
-            rebindAllNovelCards(PAYLOAD_NOVEL_PNR)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                ceui.pixiv.pnr.PnrStore.marksRevisionFlow.collect { revision ->
+                    if (revision == lastPnrMarksRevision) return@collect
+                    lastPnrMarksRevision = revision
+                    rebindAllNovelCards(PAYLOAD_NOVEL_PNR)
+                }
+            }
         }
     }
 
@@ -1016,6 +1542,9 @@ abstract class NovelFeedFragment(
         // 此处不再自己补一遍：这里补过之后，从阅读器 / V3 详情流收藏同一本小说时别处的列表
         // 依然不同步，而那正是把广播收进门面里要解决的问题。
         PixivActions.setNovelBookmark(novel, target)
+        if (target && bookmarkAdvancesLastClicked) {
+            recordLastClickedNovel(novel)
+        }
         if (target && ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
             onPnrFeedbackApplied(novelId, "like", collapse = false)
         }

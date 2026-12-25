@@ -1,6 +1,7 @@
 package ceui.lisa.fragments;
 
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -11,6 +12,7 @@ import android.view.ViewOutlineProvider;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.widget.TooltipCompat;
 import androidx.coordinatorlayout.widget.CoordinatorLayout;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
@@ -241,7 +243,15 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
             WitHaptics.selection(v);
             toggleTimelineMode();
         });
+        baseBind.jumpLastViewedContainer.setOnClickListener(v -> {
+            WitHaptics.selection(v);
+            jumpToLastViewedNovel();
+        });
+        TooltipCompat.setTooltipText(
+                baseBind.jumpLastViewedContainer,
+                getString(R.string.following_jump_last_viewed));
         renderTimelineToggle();
+        renderJumpLastViewedButton();
         // 视图每次重建都要按页面状态摆一次:首次进来是默认的「插画」,旋转/深色切换后
         // 是用户上次选的那个模式。这里只碰视图——子 fragment 要等 lazyData(见下)。
         renderModeChrome();
@@ -263,6 +273,9 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
 
     @Override
     public void onDestroyView() {
+        if (novelFragment != null) {
+            novelFragment.setOnLastClickedStateChangedListener(null);
+        }
         uninstallChildFeedScrollObserver();
         lastSheetTopPx = Float.NaN;
         super.onDestroyView();
@@ -351,6 +364,17 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
                 ((CoordinatorLayout.LayoutParams) baseBind.contentItem.getLayoutParams()).getBehavior();
         if (contentBehavior instanceof FragmentRightContentBehavior) {
             ((FragmentRightContentBehavior) contentBehavior).ensureDockedOrExpanded();
+        }
+    }
+
+    private void ensureSheetDocked() {
+        if (baseBind == null) {
+            return;
+        }
+        CoordinatorLayout.Behavior<?> contentBehavior =
+                ((CoordinatorLayout.LayoutParams) baseBind.contentItem.getLayoutParams()).getBehavior();
+        if (contentBehavior instanceof FragmentRightContentBehavior) {
+            ((FragmentRightContentBehavior) contentBehavior).ensureDocked();
         }
     }
 
@@ -523,6 +547,9 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
                 novelFragment.setTopContentInset(filterBarHeightPx);
             }
         }
+        if (novelFragment != null) {
+            bindJumpLastViewedListener(novelFragment);
+        }
     }
 
     /** 插画列表按需建（用户切回插画模式才建，默认进小说模式时不发插画请求）。 */
@@ -552,9 +579,19 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
         if (filterBarHeightPx > 0) {
             novelFragment.setTopContentInset(filterBarHeightPx);
         }
+        bindJumpLastViewedListener(novelFragment);
         getChildFragmentManager().beginTransaction()
                 .add(R.id.novel_list_container, novelFragment, TAG_NOVEL)
                 .commitNowAllowingStateLoss();
+    }
+
+    private void bindJumpLastViewedListener(@NonNull FollowingNovelFeedFragment fragment) {
+        fragment.setOnLastClickedStateChangedListener(() -> {
+            if (baseBind != null) {
+                renderJumpLastViewedButton();
+            }
+        });
+        renderJumpLastViewedButton();
     }
 
     private void switchMode(boolean wantIllust) {
@@ -573,8 +610,12 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
         boolean illust = pageModel.isIllustMode();
         baseBind.illustListContainer.setVisibility(illust ? View.VISIBLE : View.GONE);
         baseBind.novelListContainer.setVisibility(illust ? View.GONE : View.VISIBLE);
-        // 布局切换只对插画列表有意义(小说列表只有一种排布)
+        // 布局切换只对插画列表有意义(小说列表只有一种排布);小说模式复用同一个 36dp 槽位放跳转上次点击按钮
         baseBind.timelineToggle.setVisibility(illust ? View.VISIBLE : View.GONE);
+        baseBind.jumpLastViewedContainer.setVisibility(illust ? View.GONE : View.VISIBLE);
+        if (!illust) {
+            renderJumpLastViewedButton();
+        }
         // selectIndex 不回调 listener,且在已处于目标段时保留用户刚触发的滑动弹簧动画
         baseBind.dynamicTypeToggle.selectIndex(illust ? TYPE_INDEX_ILLUST : TYPE_INDEX_NOVEL, false);
     }
@@ -666,6 +707,29 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
         baseBind.timelineToggle.setColorFilter(color);
     }
 
+    private void jumpToLastViewedNovel() {
+        if (novelFragment != null) {
+            novelFragment.jumpToLastClickedNovel(this::ensureSheetDocked);
+        }
+    }
+
+    private void renderJumpLastViewedButton() {
+        if (baseBind == null) {
+            return;
+        }
+        boolean searching = novelFragment != null && novelFragment.isJumpingToLastClicked();
+        boolean hasRecord = novelFragment != null && novelFragment.hasLastClickedNovel();
+        int accent = V3Palette.from(mContext).getTextAccent();
+        int muted = ContextCompat.getColor(mContext, R.color.v3_text_2);
+        baseBind.jumpLastViewedProgress.setVisibility(searching ? View.VISIBLE : View.GONE);
+        baseBind.jumpLastViewedProgress.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        baseBind.jumpLastViewedButton.setVisibility(searching ? View.INVISIBLE : View.VISIBLE);
+        baseBind.jumpLastViewedButton.setImageResource(
+                hasRecord ? R.drawable.ic_pin_filled_24 : R.drawable.ic_pin_outline_24);
+        baseBind.jumpLastViewedButton.setColorFilter(hasRecord ? accent : muted);
+        baseBind.jumpLastViewedButton.setAlpha(hasRecord ? 1f : 0.55f);
+    }
+
     private static int indexOfRestrict(String restrict) {
         for (int i = 0; i < RESTRICT_BY_INDEX.length; i++) {
             if (RESTRICT_BY_INDEX[i].equals(restrict)) {
@@ -713,6 +777,10 @@ public class FragmentRight extends BaseLazyFragment<FragmentNewRightBinding> {
     public void forceRefresh() {
         if (pageModel == null) {
             // 视图还没建过（pager 里的孤儿实例，见 FeedFragment.forceRefresh 注释）
+            return;
+        }
+        if (!pageModel.isIllustMode() && novelFragment != null && novelFragment.isScrolledDeepForRefreshGuard()) {
+            novelFragment.confirmRefreshFromDeepScroll();
             return;
         }
         refreshActiveList();

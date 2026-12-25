@@ -2,11 +2,12 @@ package ceui.pixiv.pnr
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
 import ceui.loxia.Novel
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
 import com.google.gson.Gson
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -38,6 +39,7 @@ object PnrStore {
     private const val FILE_CONSUMED = "consumed_novels.json"
     private const val FILE_SCROLLED_PAST = "scrolled_novels.json"
     private const val FILE_LAST_CLICKED = "last_clicked_by_page.json"
+    private const val FILE_LAST_CLICKED_TIME = "last_clicked_time_by_page.json"
     private const val MAX_QUEUED_OPS = 2000
     private const val MAX_CACHED_FEED = 600
     private const val MAX_NOVEL_SOURCES = 4000
@@ -72,6 +74,7 @@ object PnrStore {
 
     @Volatile
     private var cachedLastClicked: MutableMap<String, Long>? = null
+    private var cachedLastClickedTime: MutableMap<String, Long>? = null
 
     @Volatile
     private var cachedNovelSources: MutableMap<Long, String>? = null
@@ -84,13 +87,12 @@ object PnrStore {
     private val reportedProgressInSession = HashMap<Long, Float>()
 
     private val marksRevisionCounter = AtomicInteger()
-    private val marksRevisionLiveData = MutableLiveData(0)
+    private val _marksRevision = MutableStateFlow(0)
 
     val marksRevision: Int
         get() = marksRevisionCounter.get()
 
-    val marksRevisionLive: LiveData<Int>
-        get() = marksRevisionLiveData
+    val marksRevisionFlow: StateFlow<Int> = _marksRevision.asStateFlow()
 
     private fun dir(context: Context): File =
         File(context.applicationContext.filesDir, DIR_NAME).apply {
@@ -232,7 +234,7 @@ object PnrStore {
             }
             appendOpLocked(context, op)
         }
-        marksRevisionLiveData.postValue(marksRevisionCounter.incrementAndGet())
+        _marksRevision.value = marksRevisionCounter.incrementAndGet()
     }
 
     /**
@@ -298,7 +300,7 @@ object PnrStore {
                 }
             }
         }
-        marksRevisionLiveData.postValue(marksRevisionCounter.incrementAndGet())
+        _marksRevision.value = marksRevisionCounter.incrementAndGet()
         return restored
     }
 
@@ -494,7 +496,7 @@ object PnrStore {
             }
         }
         if (marksChanged) {
-            marksRevisionLiveData.postValue(marksRevisionCounter.incrementAndGet())
+            _marksRevision.value = marksRevisionCounter.incrementAndGet()
         }
         return prunedFromPool
     }
@@ -567,18 +569,41 @@ object PnrStore {
         return shouldFilterByReadOrOpenedOrRated(context, novel, keepLastClickedId, nowMs)
     }
 
-    fun setLastClickedNovelId(context: Context, pageKey: String, novelId: Long) {
+    fun setLastClickedNovelId(
+        context: Context,
+        pageKey: String,
+        novelId: Long,
+        createDateMs: Long? = null,
+    ) {
         if (pageKey.isBlank() || novelId <= 0L) return
         synchronized(lock) {
             val map = loadLastClickedLocked(context)
-            if (map[pageKey] == novelId) return
-            map.remove(pageKey)
-            map[pageKey] = novelId
-            while (map.size > MAX_LAST_CLICKED_PAGES) {
-                val oldestKey = map.keys.firstOrNull() ?: break
-                map.remove(oldestKey)
+            val timeMap = loadLastClickedTimeLocked(context)
+            val sameId = map[pageKey] == novelId
+            val nextTime = createDateMs?.takeIf { it > 0L }
+            val sameTime = nextTime == null || timeMap[pageKey] == nextTime
+            if (sameId && sameTime) return
+            if (!sameId) {
+                map.remove(pageKey)
+                map[pageKey] = novelId
+                while (map.size > MAX_LAST_CLICKED_PAGES) {
+                    val oldestKey = map.keys.firstOrNull() ?: break
+                    map.remove(oldestKey)
+                    timeMap.remove(oldestKey)
+                }
+                saveLastClickedLocked(context, map)
             }
-            saveLastClickedLocked(context, map)
+            if (nextTime != null && timeMap[pageKey] != nextTime) {
+                timeMap.remove(pageKey)
+                timeMap[pageKey] = nextTime
+                while (timeMap.size > MAX_LAST_CLICKED_PAGES) {
+                    val oldestKey = timeMap.keys.firstOrNull() ?: break
+                    timeMap.remove(oldestKey)
+                }
+                saveLastClickedTimeLocked(context, timeMap)
+            } else if (nextTime == null && timeMap.remove(pageKey) != null) {
+                saveLastClickedTimeLocked(context, timeMap)
+            }
         }
     }
 
@@ -586,6 +611,27 @@ object PnrStore {
         if (pageKey.isBlank()) return null
         return synchronized(lock) {
             loadLastClickedLocked(context)[pageKey]?.takeIf { it > 0L }
+        }
+    }
+
+    fun getLastClickedNovelTimeMs(context: Context, pageKey: String): Long? {
+        if (pageKey.isBlank()) return null
+        return synchronized(lock) {
+            loadLastClickedTimeLocked(context)[pageKey]?.takeIf { it > 0L }
+        }
+    }
+
+    fun clearLastClickedNovel(context: Context, pageKey: String) {
+        if (pageKey.isBlank()) return
+        synchronized(lock) {
+            val map = loadLastClickedLocked(context)
+            val timeMap = loadLastClickedTimeLocked(context)
+            if (map.remove(pageKey) != null) {
+                saveLastClickedLocked(context, map)
+            }
+            if (timeMap.remove(pageKey) != null) {
+                saveLastClickedTimeLocked(context, timeMap)
+            }
         }
     }
 
@@ -1243,6 +1289,35 @@ object PnrStore {
         val obj = JSONObject()
         for ((k, v) in map) obj.put(k, v)
         atomicWrite(File(dir(context), FILE_LAST_CLICKED), obj.toString())
+    }
+
+    private fun loadLastClickedTimeLocked(context: Context): MutableMap<String, Long> {
+        cachedLastClickedTime?.let { return it }
+        val map = LinkedHashMap<String, Long>()
+        val f = File(dir(context), FILE_LAST_CLICKED_TIME)
+        if (f.isFile) {
+            runCatching {
+                val obj = JSONObject(f.readText(Charsets.UTF_8))
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optLong(k, 0L)
+                    if (k.isNotBlank() && v > 0L) {
+                        map[k] = v
+                    }
+                }
+            }.onFailure {
+                Timber.w(it, "PNR load last clicked time failed")
+            }
+        }
+        cachedLastClickedTime = map
+        return map
+    }
+
+    private fun saveLastClickedTimeLocked(context: Context, map: Map<String, Long>) {
+        val obj = JSONObject()
+        for ((k, v) in map) obj.put(k, v)
+        atomicWrite(File(dir(context), FILE_LAST_CLICKED_TIME), obj.toString())
     }
 
     private fun resolveSourceLocked(context: Context, novelId: Long, requested: String): String {

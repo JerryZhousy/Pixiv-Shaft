@@ -194,6 +194,40 @@
                     android:tint="@color/v3_text_2"
                     tools:ignore="HardcodedText,UseAppTint" />
 
+                <!-- 关注小说模式下复用 timeline_toggle 的 36dp 槽位，一键跳转到本页上次点击的作品 -->
+                <FrameLayout
+                    android:id="@+id/jump_last_viewed_container"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/following_jump_last_viewed"
+                    android:focusable="true"
+                    android:visibility="gone"
+                    tools:visibility="visible">
+
+                    <ImageView
+                        android:id="@+id/jump_last_viewed_button"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:padding="7dp"
+                        android:src="@drawable/ic_pin_outline_24"
+                        android:tint="@color/v3_text_2"
+                        tools:ignore="UseAppTint" />
+
+                    <ProgressBar
+                        android:id="@+id/jump_last_viewed_progress"
+                        style="?android:attr/progressBarStyleSmall"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="center"
+                        android:indeterminate="true"
+                        android:visibility="gone" />
+
+                </FrameLayout>
+
                 <!-- 筛选范围:全部 · 公开 · 私人 -->
                 <ceui.pixiv.witstudio.widget.WitSegmentedControl
                     android:id="@+id/restrict_toggle"

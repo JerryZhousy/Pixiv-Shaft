@@ -147,6 +147,8 @@
     <string name="bottom_bar_style_classic">固定（旧版）</string>
     <string name="bottom_bar_scroll_hide">底栏跟随滚动收起</string>
     <string name="bottom_bar_scroll_hide_desc">向下滑动时收起底栏、上滑恢复显示；关闭后底栏固定在底部，始终可见</string>
+    <string name="bottom_bar_hide_labels">隐藏底栏文字</string>
+    <string name="bottom_bar_hide_labels_desc">首页底部导航栏仅显示图标，不显示页签名称</string>
     <string name="top_bar_scroll_hide">顶栏跟随滚动收起</string>
     <string name="top_bar_scroll_hide_desc">推荐页顶部的标题栏向下滑动时收起、上滑恢复显示；关闭后固定在顶部，始终可见</string>
     <string name="use_account_avatar_as_drawer_icon">侧边栏图标显示为账号头像</string>
@@ -2721,7 +2723,6 @@
 
     <!-- 网络测试-->
     <string name="nav_network_test_entry">网络测试</string>
-    <string name="nav_liquid_glass_debug" translatable="false">液态玻璃调试</string>
     <string name="network_test_subtitle">连通性 · DNS 污染 · TLS 握手诊断</string>
     <string name="network_test_run">开始测试</string>
     <string name="network_test_running">测试中…</string>
@@ -4664,6 +4665,7 @@
     <string name="developer_badge_finish_metallic">金属</string>
     <string name="developer_badge_finish_matte">哑光</string>
     <string name="detail_page_transform_title">作品一级详情翻页动画</string>
+    <string name="detail_page_transform_menu">翻页动画 · %1$s</string>
     <string name="detail_page_transform_hint">Android 13 及以上由 GPU AGSL 着色器实时渲染，静止看图零额外开销；旧系统或开启「减少动态效果」时自动切换为平滑融解。</string>
     <string name="detail_page_transform_help_desc">查看翻页动画说明</string>
     <string name="detail_page_transform_melt">液态溶变</string>

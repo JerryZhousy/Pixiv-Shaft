@@ -137,6 +137,8 @@
     <string name="bottom_bar_style_classic">Disematkan (Klasik)</string>
     <string name="bottom_bar_scroll_hide">Sembunyikan bilah bawah saat menggulir</string>
     <string name="bottom_bar_scroll_hide_desc">Bilah bawah disembunyikan saat menggulir ke bawah dan muncul lagi saat menggulir ke atas. Jika dimatikan, bilah tetap di bawah dan selalu terlihat</string>
+    <string name="bottom_bar_hide_labels">Sembunyikan teks bilah bawah</string>
+    <string name="bottom_bar_hide_labels_desc">Hanya tampilkan ikon di bilah navigasi bawah beranda tanpa nama tab</string>
     <string name="top_bar_scroll_hide">Sembunyikan bilah atas saat menggulir</string>
     <string name="top_bar_scroll_hide_desc">Bilah judul di bagian atas halaman Rekomendasi disembunyikan saat menggulir ke bawah dan muncul lagi saat menggulir ke atas. Jika dimatikan, bilah tetap di atas dan selalu terlihat</string>
     <string name="use_account_avatar_as_drawer_icon">Tampilkan avatar akun sebagai ikon bilah samping</string>
@@ -4122,6 +4124,7 @@
     <string name="developer_badge_finish_metallic">Logam</string>
     <string name="developer_badge_finish_matte">Doff</string>
     <string name="detail_page_transform_title">Animasi geser halaman detail karya</string>
+    <string name="detail_page_transform_menu">Animasi geser · %1$s</string>
     <string name="detail_page_transform_hint">Menggunakan shader GPU AGSL secara real-time pada Android 13+ tanpa beban saat diam. Versi lama dan mode Kurangi Gerakan otomatis beralih ke crossfade halus.</string>
     <string name="detail_page_transform_help_desc">Info animasi geser halaman detail</string>
     <string name="detail_page_transform_melt">Leleh Cair</string>

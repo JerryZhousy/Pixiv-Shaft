@@ -138,6 +138,8 @@
     <string name="bottom_bar_style_classic">Закрепленная (классическая)</string>
     <string name="bottom_bar_scroll_hide">Скрывать нижнюю панель при прокрутке</string>
     <string name="bottom_bar_scroll_hide_desc">Панель сворачивается при прокрутке вниз и возвращается при прокрутке вверх. Если выключено, панель закреплена и всегда видна</string>
+    <string name="bottom_bar_hide_labels">Скрыть подписи на нижней панели</string>
+    <string name="bottom_bar_hide_labels_desc">Показывать на нижней панели главной страницы только значки без названий вкладок</string>
     <string name="top_bar_scroll_hide">Скрывать верхнюю панель при прокрутке</string>
     <string name="top_bar_scroll_hide_desc">Панель заголовка на странице рекомендаций сворачивается при прокрутке вниз и возвращается при прокрутке вверх. Если выключено, панель закреплена и всегда видна</string>
     <string name="use_account_avatar_as_drawer_icon">Аватар аккаунта вместо иконки боковой панели</string>
@@ -4197,6 +4199,7 @@
     <string name="developer_badge_finish_metallic">Металл</string>
     <string name="developer_badge_finish_matte">Матовый</string>
     <string name="detail_page_transform_title">Анимация листания деталей работы</string>
+    <string name="detail_page_transform_menu">Анимация листания · %1$s</string>
     <string name="detail_page_transform_hint">На Android 13+ рендерится GPU AGSL-шейдерами в реальном времени без нагрузки в покое. На старых версиях и при уменьшении движения используется плавное затухание.</string>
     <string name="detail_page_transform_help_desc">О переходах страницы деталей</string>
     <string name="detail_page_transform_melt">Жидкое растворение</string>

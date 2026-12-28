@@ -11,7 +11,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,6 +36,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
+import androidx.core.splashscreen.SplashScreenViewProvider;
 import androidx.core.view.GravityCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.ViewGroupCompat;
@@ -90,6 +93,7 @@ import ceui.pixiv.witstudio.widget.WitLiquidGlassView;
 import android.util.TypedValue;
 
 import com.bumptech.glide.Glide;
+import com.google.android.material.navigation.NavigationBarView;
 import dagger.hilt.android.AndroidEntryPoint;
 import javax.inject.Inject;
 
@@ -105,8 +109,14 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
     @Inject ceui.pixiv.community.CommunityCenter communityCenter;
     @Inject ceui.lisa.http.CfEdgeDiscovery cfEdgeDiscovery;
     @Inject DrawerGatesSource drawerGates;
+    @Inject ceui.pixiv.ui.account.AccountSwitchTransitionBridge accountSwitchTransitionBridge;
     /** 抽屉菜单（条目、编辑态、展开动效），见 {@link HomeDrawerMenu}；initView 里建。 */
     private HomeDrawerMenu drawerMenu;
+
+    @Nullable
+    private ceui.pixiv.ui.account.AccountSwitchRevealController accountSwitchRevealController;
+
+    public static final String EXTRA_ACCOUNT_SWITCH_REVEAL = "extra_account_switch_reveal";
 
     public static final String[] ALL_SELECT_WAY = new String[] {"图库选图", "文件管理器选图"};
     private static final int REQUEST_CODE_LOCAL_MANGA = 10087;
@@ -209,16 +219,67 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
-        splashScreen.setKeepOnScreenCondition(() -> !splashResolved);
+        boolean isAccountSwitchReveal = savedInstanceState == null
+                && getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_ACCOUNT_SWITCH_REVEAL, false);
+        if (isAccountSwitchReveal) {
+            // 立即移除一次性标志，防止旋屏或配置变更后重放切号转场；
+            // 同时跳过开屏预绘阻塞与系统开屏退场淡出，让首帧直接铺上与离场段严丝合缝的跃迁幕布。
+            getIntent().removeExtra(EXTRA_ACCOUNT_SWITCH_REVEAL);
+            splashScreen.setOnExitAnimationListener(SplashScreenViewProvider::remove);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
+            }
+        } else {
+            splashScreen.setKeepOnScreenCondition(() -> !splashResolved);
+        }
         super.onCreate(savedInstanceState);
+        if (isAccountSwitchReveal) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overridePendingTransition(0, 0);
+            }
+            if (baseBind != null) {
+                accountSwitchRevealController =
+                        ceui.pixiv.ui.account.AccountSwitchRevealController.attachIfPending(
+                                this,
+                                baseBind.getRoot(),
+                                accountSwitchTransitionBridge,
+                                this::finishPreviousActivitiesAfterAccountSwitch,
+                                () -> {
+                                    accountSwitchRevealController = null;
+                                    if (!isFinishing() && !isDestroyed()) {
+                                        getWindow().setBackgroundDrawableResource(R.color.v3_bg);
+                                        startFirstFramePump();
+                                    }
+                                });
+            }
+            if (accountSwitchRevealController != null) {
+                getWindow()
+                        .setBackgroundDrawable(
+                                new ColorDrawable(accountSwitchRevealController.getVeilColor()));
+            } else {
+                // 交接载荷过期 / 减少动态效果 / 绑定失败时，仍须立即清理旧栈，
+                // 避免旧 MainActivity 与盖着不透明 Hold 幕布的账号管理页残留于返回栈底。
+                finishPreviousActivitiesAfterAccountSwitch();
+            }
+        }
         // 首页默认「推荐」已切为小说流，不再等待 RecmdIllustFeedFragment 的 ColdStartSplashHost 信号
         homeRefreshSettled = true;
         markSplashResolved();
     }
 
+    private void finishPreviousActivitiesAfterAccountSwitch() {
+        if (!isFinishing() && !isDestroyed() && getApplication() instanceof Shaft) {
+            ((Shaft) getApplication()).finishActivitiesExcept(this);
+        }
+    }
+
     @Override
     public void markSplashResolved() {
         splashResolved = true;
+        if (accountSwitchRevealController != null) {
+            accountSwitchRevealController.notifyHostContentReady();
+        }
         // 不强制 traversal：开屏照常在下一帧自然退场，列表 layout / 首屏图片解码躲在系统淡出动画
         // 后面完成。逐帧队列（放行 tab 页 / 建抽屉）等首页站稳后再跑，见 settleThenStartFirstFrameTasks。
         settleThenStartFirstFrameTasks();
@@ -627,6 +688,14 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
             return;
         }
         boolean isFloating = Shaft.sSettings.isBottomBarFloating();
+        boolean hideLabels = Shaft.sSettings.isBottomBarHideLabels();
+        int targetLabelMode =
+                hideLabels
+                        ? NavigationBarView.LABEL_VISIBILITY_UNLABELED
+                        : NavigationBarView.LABEL_VISIBILITY_AUTO;
+        if (baseBind.navigationView.getLabelVisibilityMode() != targetLabelMode) {
+            baseBind.navigationView.setLabelVisibilityMode(targetLabelMode);
+        }
         CoordinatorLayout.LayoutParams lp =
                 (CoordinatorLayout.LayoutParams) baseBind.bottomBarFrame.getLayoutParams();
         if (lp == null) {
@@ -674,6 +743,8 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         V3Palette palette = V3Palette.from(this);
         String styleKey =
                 isFloating
+                        + "|"
+                        + hideLabels
                         + "|"
                         + targetQuality.ordinal()
                         + "|"
@@ -1070,7 +1141,11 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
      * 放行之后还要等首页站稳（{@link #postSplashSettled}），否则会挤掉开屏淡出期间的列表 layout 与出图。
      */
     private void startFirstFramePump() {
-        if (!firstFrameReached || !splashResolved || !postSplashSettled || firstFramePumpRunning) {
+        if (!firstFrameReached
+                || !splashResolved
+                || !postSplashSettled
+                || firstFramePumpRunning
+                || accountSwitchRevealController != null) {
             return;
         }
         firstFramePumpRunning = true;
@@ -1290,9 +1365,6 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
         } else if (id == R.id.nav_network_test) {
             intent = new Intent(mContext, TemplateActivity.class);
             intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.DEBUG_NETWORK_TEST.key);
-        } else if (id == R.id.nav_liquid_glass_debug) {
-            intent = new Intent(mContext, TemplateActivity.class);
-            intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.DEBUG_LIQUID_GLASS.key);
         } else if (id == R.id.nav_web_home) {
             intent = new Intent(mContext, TemplateActivity.class);
             intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.WEB_HOME.key);
@@ -1573,6 +1645,10 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (accountSwitchRevealController != null) {
+            accountSwitchRevealController.destroy();
+            accountSwitchRevealController = null;
+        }
         // View.postDelayed 不随 Activity 销毁撤回;handleDrawerAction 里有弹框的分支
         // (以图搜图、敏感内容警示),在已销毁的 Activity 上弹会 BadTokenException。
         if (pendingDrawerLeave != null) {

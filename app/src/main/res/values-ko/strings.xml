@@ -138,6 +138,8 @@
     <string name="bottom_bar_style_classic">고정 (클래식)</string>
     <string name="bottom_bar_scroll_hide">스크롤 시 하단 바 숨기기</string>
     <string name="bottom_bar_scroll_hide_desc">아래로 스크롤하면 하단 바를 숨기고 위로 스크롤하면 다시 표시합니다. 끄면 항상 고정되어 표시됩니다</string>
+    <string name="bottom_bar_hide_labels">하단 바 텍스트 숨기기</string>
+    <string name="bottom_bar_hide_labels_desc">홈 하단 탐색 바에 탭 이름을 표시하지 않고 아이콘만 표시합니다</string>
     <string name="top_bar_scroll_hide">스크롤 시 상단 바 숨기기</string>
     <string name="top_bar_scroll_hide_desc">추천 페이지 상단의 제목 표시줄을 아래로 스크롤하면 숨기고 위로 스크롤하면 다시 표시합니다. 끄면 항상 고정되어 표시됩니다</string>
     <string name="use_account_avatar_as_drawer_icon">사이드바 아이콘을 계정 프로필로 표시</string>
@@ -4159,6 +4161,7 @@
     <string name="developer_badge_finish_metallic">메탈</string>
     <string name="developer_badge_finish_matte">무광</string>
     <string name="detail_page_transform_title">작품 상세 페이지 전환 애니메이션</string>
+    <string name="detail_page_transform_menu">전환 애니메이션 · %1$s</string>
     <string name="detail_page_transform_hint">Android 13 이상에서는 GPU AGSL 셰이더로 실시간 렌더링되며 정지 시 추가 부하가 없습니다. 구버전이나 애니메이션 줄이기 설정에서는 부드러운 크로스페이드로 전환됩니다.</string>
     <string name="detail_page_transform_help_desc">전환 애니메이션 안내 보기</string>
     <string name="detail_page_transform_melt">리퀴드 멜트</string>

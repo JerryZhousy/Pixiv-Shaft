@@ -12,6 +12,8 @@ import org.chromium.net.UrlRequest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -858,7 +860,7 @@ class CronetEchCoordinatorTest {
         )
         assertTrue(coordinator.wasRecentlyRefreshed())
         // 并发请求看到的是刷新前那一次拒绝（计数仍为 1），不能据此熔断 ECH。
-        assertFalse(coordinator.shouldSuppressAfterRecentRefresh())
+        assertNull(coordinator.tryFuseAfterRecentRefresh())
         assertFalse(coordinator.getStatusSummary().fallbackPlainQuic)
         assertTrue(native.lastQuicEnabled)
 
@@ -869,7 +871,8 @@ class CronetEchCoordinatorTest {
             lastRejected = true,
             lastIsQuic = true,
         )
-        assertTrue(coordinator.shouldSuppressAfterRecentRefresh())
+        assertNotNull(coordinator.tryFuseAfterRecentRefresh())
+        assertNull(coordinator.tryFuseAfterRecentRefresh())
         assertTrue(coordinator.getStatusSummary().fallbackPlainQuic)
         assertFalse(native.lastQuicEnabled)
     }
@@ -1060,5 +1063,262 @@ class CronetEchCoordinatorTest {
             leaderThread.join(2000L)
             followerThread.join(2000L)
         }
+    }
+
+    @Test
+    fun `identical ECH config bytes are treated as not updated across manual probe race and DNS paths`() {
+        val native = FakeNativeBridge()
+        var saveCount = 0
+        val baseConfig = makeEchConfigList(0x33.toByte())
+        val persistence = object : CronetEchConfigStore.Persistence {
+            var stored: CronetEchConfigStore.StoredEchConfig? =
+                CronetEchConfigStore.StoredEchConfig(baseConfig.copyOf(), CronetEchConfigStore.SOURCE_QUIC_RETRY, 100L)
+
+            override fun load(): CronetEchConfigStore.StoredEchConfig? = stored
+            override fun save(bytes: ByteArray, source: String, updatedAtMs: Long) {
+                saveCount++
+                stored = CronetEchConfigStore.StoredEchConfig(bytes.copyOf(), source, updatedAtMs)
+            }
+            override fun clear() {
+                stored = null
+            }
+        }
+        var raceMode = "retry"
+        var clock = 1000L
+        var wallClock = 1_700_000_000_000L
+
+        val coordinator = CronetEchCoordinator(
+            nativeBridge = native,
+            persistence = persistence,
+            tcpExchangeRunner = object : CronetEchCoordinator.TcpExchangeRunner {
+                override fun runExchange(
+                    edgeIp: String,
+                    timeoutMs: Long,
+                    cancelCheck: () -> Boolean,
+                ): CronetEchCoordinator.TcpExchangeOutcome = when (raceMode) {
+                    "retry" -> {
+                        native.tcpRetryBytes = baseConfig.copyOf()
+                        native.snapshot = native.snapshot.copy(
+                            retrySeq = native.snapshot.retrySeq + 1L,
+                            tcpRetrySeq = native.snapshot.retrySeq + 1L,
+                            tcpRejectedCount = native.snapshot.tcpRejectedCount + 1L,
+                            lastRetryIsQuic = false,
+                        )
+                        CronetEchCoordinator.TcpExchangeOutcome(null, null, "retry")
+                    }
+                    else -> CronetEchCoordinator.TcpExchangeOutcome(null, null, "failed")
+                }
+
+                override fun runQuicExchange(
+                    edgeIp: String,
+                    timeoutMs: Long,
+                    cancelCheck: () -> Boolean,
+                ): CronetEchCoordinator.TcpExchangeOutcome =
+                    CronetEchCoordinator.TcpExchangeOutcome(null, null, "failed")
+            },
+            systemDnsFallback = object : CronetEchCoordinator.SystemDnsFallback {
+                override fun queryEchConfig(timeoutMs: Long, cancelCheck: () -> Boolean): ByteArray? =
+                    baseConfig.copyOf()
+            },
+            tryEchEnabledProvider = { true },
+            directConnectEnabledProvider = { true },
+            clockMs = { clock },
+            wallClockMs = { wallClock },
+        )
+
+        // 1. Manual import with identical bytes
+        val manualRes = coordinator.applyManualConfig(baseConfig.copyOf())
+        assertTrue(manualRes.applied)
+        assertFalse(manualRes.updated)
+        assertFalse(manualRes.needEngineRotate)
+        assertEquals(CronetEchConfigStore.SOURCE_QUIC_RETRY, manualRes.source)
+        assertEquals(0, saveCount)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+
+        // 2. Diagnostic exchange returning identical retry_configs
+        val probeRes = coordinator.testTcpExchange("104.18.42.239", forceRetryProbe = false, applyRetryResult = true)
+        assertEquals(CronetEchCoordinator.TcpExchangeOutcomeKind.RETRY_CONFIGS_CAPTURED, probeRes.outcome)
+        assertTrue(probeRes.matchesCurrent)
+        assertFalse(probeRes.updated)
+        assertFalse(probeRes.appliedToRuntime)
+        assertEquals(0, saveCount)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+
+        // 3. Concurrent race returning identical retry_configs
+        clock += 1000L
+        wallClock += 1000L
+        val raceRes = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertTrue(raceRes.canUseEch)
+        assertFalse(raceRes.configUpdated)
+        assertFalse(raceRes.needEngineRotate)
+        assertEquals(CronetEchConfigStore.SOURCE_QUIC_RETRY, raceRes.source)
+        assertEquals(0, saveCount)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+
+        // 4. System DNS fallback returning identical bytes
+        raceMode = "fail"
+        clock += 1000L
+        wallClock += 1000L
+        val dnsRes = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertTrue(dnsRes.canUseEch)
+        assertFalse(dnsRes.configUpdated)
+        assertFalse(dnsRes.needEngineRotate)
+        assertEquals(CronetEchConfigStore.SOURCE_QUIC_RETRY, dnsRes.source)
+        assertEquals(0, saveCount)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+        assertEquals(100L, coordinator.getConfigSnapshot().updatedAtMs)
+
+        coordinator.fallbackToPlainQuic()
+        val manualWhileFallback = coordinator.applyManualConfig(baseConfig.copyOf())
+        assertTrue(manualWhileFallback.applied)
+        assertFalse(manualWhileFallback.updated)
+        assertFalse(manualWhileFallback.needEngineRotate)
+        assertTrue(coordinator.getConfigSnapshot().fallbackPlainQuic)
+
+        val dnsWhileFallback = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertFalse(dnsWhileFallback.canUseEch)
+        assertTrue(dnsWhileFallback.fallbackPlainQuic)
+        assertFalse(dnsWhileFallback.configUpdated)
+        assertFalse(dnsWhileFallback.needEngineRotate)
+        assertFalse(native.lastQuicEnabled)
+        assertEquals(0, saveCount)
+        assertEquals(100L, coordinator.getConfigSnapshot().updatedAtMs)
+    }
+
+    @Test
+    fun `unchanged refresh verification arms fuse for subsequent QUIC ECH rejections`() {
+        val native = FakeNativeBridge()
+        val baseConfig = makeEchConfigList(0x52.toByte())
+        val persistence = object : CronetEchConfigStore.Persistence {
+            var stored: CronetEchConfigStore.StoredEchConfig? =
+                CronetEchConfigStore.StoredEchConfig(baseConfig.copyOf(), CronetEchConfigStore.SOURCE_QUIC_RETRY, 100L)
+
+            override fun load(): CronetEchConfigStore.StoredEchConfig? = stored
+            override fun save(bytes: ByteArray, source: String, updatedAtMs: Long) {
+                stored = CronetEchConfigStore.StoredEchConfig(bytes.copyOf(), source, updatedAtMs)
+            }
+            override fun clear() {
+                stored = null
+            }
+        }
+        var mode = "tcp_accepted"
+        var clock = 1000L
+
+        val coordinator = CronetEchCoordinator(
+            nativeBridge = native,
+            persistence = persistence,
+            tcpExchangeRunner = object : CronetEchCoordinator.TcpExchangeRunner {
+                override fun runExchange(
+                    edgeIp: String,
+                    timeoutMs: Long,
+                    cancelCheck: () -> Boolean,
+                ): CronetEchCoordinator.TcpExchangeOutcome = when (mode) {
+                    "tcp_accepted" -> {
+                        native.snapshot = native.snapshot.copy(
+                            tcpAcceptedCount = native.snapshot.tcpAcceptedCount + 1L,
+                        )
+                        CronetEchCoordinator.TcpExchangeOutcome(200, "h2", null)
+                    }
+                    else -> CronetEchCoordinator.TcpExchangeOutcome(null, null, "failed")
+                }
+
+                override fun runQuicExchange(
+                    edgeIp: String,
+                    timeoutMs: Long,
+                    cancelCheck: () -> Boolean,
+                ): CronetEchCoordinator.TcpExchangeOutcome =
+                    CronetEchCoordinator.TcpExchangeOutcome(null, null, "failed")
+            },
+            systemDnsFallback = object : CronetEchCoordinator.SystemDnsFallback {
+                override fun queryEchConfig(timeoutMs: Long, cancelCheck: () -> Boolean): ByteArray? =
+                    baseConfig.copyOf()
+            },
+            tryEchEnabledProvider = { true },
+            directConnectEnabledProvider = { true },
+            clockMs = { clock },
+        )
+
+        // 1. TCP accepts current non-seed config: not treated as updated, but subsequent QUIC rejection must fuse.
+        native.snapshot = native.snapshot.copy(quicRejectedCount = 1L)
+        val tcpConfirm = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertTrue(tcpConfirm.canUseEch)
+        assertFalse(tcpConfirm.configUpdated)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+        assertNull(coordinator.tryFuseAfterRecentRefresh())
+
+        native.snapshot = native.snapshot.copy(quicRejectedCount = 2L)
+        val firstGen = coordinator.tryFuseAfterRecentRefresh()
+        assertNotNull(firstGen)
+        assertEquals(firstGen, coordinator.currentFallbackGeneration())
+        assertTrue(coordinator.getStatusSummary().fallbackPlainQuic)
+        assertFalse(native.lastQuicEnabled)
+
+        // 2. After network reset, DNS returning identical bytes also arms fuse for subsequent QUIC rejections.
+        coordinator.onNetworkChanged()
+        assertNull(coordinator.currentFallbackGeneration())
+        mode = "dns_same"
+        clock += 20_000L
+        val dnsConfirm = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertTrue(dnsConfirm.canUseEch)
+        assertFalse(dnsConfirm.configUpdated)
+        assertFalse(coordinator.wasRecentlyRefreshed())
+        assertNull(coordinator.tryFuseAfterRecentRefresh())
+
+        native.snapshot = native.snapshot.copy(quicRejectedCount = 3L)
+        val secondGen = coordinator.tryFuseAfterRecentRefresh()
+        assertNotNull(secondGen)
+        assertTrue(secondGen!! > firstGen!!)
+        assertEquals(secondGen, coordinator.currentFallbackGeneration())
+        assertTrue(coordinator.getStatusSummary().fallbackPlainQuic)
+    }
+
+    @Test
+    fun `tryFuseAfterRecentRefresh does not falsely fuse while acceptNewConfig is persisting new config`() {
+        val native = FakeNativeBridge()
+        val freshConfig = makeEchConfigList(0x61.toByte())
+        lateinit var coordinator: CronetEchCoordinator
+        var fuseResultDuringSave: Long? = -1L
+
+        val persistence = object : CronetEchConfigStore.Persistence {
+            var stored: CronetEchConfigStore.StoredEchConfig? = null
+
+            override fun load(): CronetEchConfigStore.StoredEchConfig? = stored
+            override fun save(bytes: ByteArray, source: String, updatedAtMs: Long) {
+                // Simulate concurrent stale rejection checking tryFuseAfterRecentRefresh before syncNativeConfig finishes.
+                fuseResultDuringSave = coordinator.tryFuseAfterRecentRefresh()
+                stored = CronetEchConfigStore.StoredEchConfig(bytes.copyOf(), source, updatedAtMs)
+            }
+            override fun clear() {
+                stored = null
+            }
+        }
+
+        coordinator = CronetEchCoordinator(
+            nativeBridge = native,
+            persistence = persistence,
+            tcpExchangeRunner = object : CronetEchCoordinator.TcpExchangeRunner {
+                override fun runExchange(
+                    edgeIp: String,
+                    timeoutMs: Long,
+                    cancelCheck: () -> Boolean,
+                ): CronetEchCoordinator.TcpExchangeOutcome =
+                    CronetEchCoordinator.TcpExchangeOutcome(null, null, "unused")
+            },
+            systemDnsFallback = object : CronetEchCoordinator.SystemDnsFallback {
+                override fun queryEchConfig(timeoutMs: Long, cancelCheck: () -> Boolean): ByteArray? =
+                    freshConfig.copyOf()
+            },
+            tryEchEnabledProvider = { true },
+            directConnectEnabledProvider = { true },
+            clockMs = { 1000L },
+        )
+
+        native.snapshot = native.snapshot.copy(quicRejectedCount = 1L)
+        val res = coordinator.refreshEchConfig("104.18.42.239", force = true)
+        assertTrue(res.canUseEch)
+        assertTrue(res.configUpdated)
+        assertNull("Concurrent stale rejection during persistence.save must not fuse new config", fuseResultDuringSave)
+        assertFalse(coordinator.getStatusSummary().fallbackPlainQuic)
+        assertTrue(native.lastQuicEnabled)
     }
 }

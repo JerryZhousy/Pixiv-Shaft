@@ -81,6 +81,10 @@
 -keep,allowobfuscation class ceui.pixiv.sticker.StickerPackage
 -keep,allowobfuscation class ceui.pixiv.sticker.StickerPack
 -keep,allowobfuscation class ceui.pixiv.sticker.StickerCatalog
+-keep,allowobfuscation class ceui.pixiv.sticker.RemoteStickerCatalog
+-keep,allowobfuscation class ceui.pixiv.sticker.RemoteStickerPackage
+-keep,allowobfuscation class ceui.pixiv.sticker.RemoteStickerEntry
+-keep,allowobfuscation class ceui.pixiv.sticker.RemoteStickerResource
 -keep,allowobfuscation class ceui.pixiv.sticker.StickerStore$Extraction
 -keep,allowobfuscation class ceui.pixiv.sticker.StickerStore$ExtractedFile
 -keepclassmembers class ceui.pixiv.plaza.PlazaImage { <fields>; }
@@ -104,6 +108,10 @@
 -keepclassmembers class ceui.pixiv.sticker.StickerPackage { <fields>; }
 -keepclassmembers class ceui.pixiv.sticker.StickerPack { <fields>; }
 -keepclassmembers class ceui.pixiv.sticker.StickerCatalog { <fields>; }
+-keepclassmembers class ceui.pixiv.sticker.RemoteStickerCatalog { <fields>; }
+-keepclassmembers class ceui.pixiv.sticker.RemoteStickerPackage { <fields>; }
+-keepclassmembers class ceui.pixiv.sticker.RemoteStickerEntry { <fields>; }
+-keepclassmembers class ceui.pixiv.sticker.RemoteStickerResource { <fields>; }
 -keepclassmembers class ceui.pixiv.sticker.StickerStore$Extraction { <fields>; }
 -keepclassmembers class ceui.pixiv.sticker.StickerStore$ExtractedFile { <fields>; }
 
@@ -228,6 +236,14 @@
 }
 -keepclassmembers,includedescriptorclasses class ceui.lisa.http.CronetEchNative {
     public static boolean verifyCloudflareFallbackCertChain(byte[][]);
+}
+-keepclasseswithmembernames,includedescriptorclasses class ceui.pixiv.ui.bulk.NativeUgoiraGifEncoder {
+    native <methods>;
+}
+-keepclassmembers,includedescriptorclasses class ceui.pixiv.ui.bulk.NativeUgoiraGifEncoder$CallbackBridge {
+    public void writeChunk(byte[], int);
+    public void reportProgress(int);
+    public byte[] decodeFallbackRgba(java.lang.String);
 }
 
 # Android test dependencies that also exist on the app runtime classpath are loaded from the

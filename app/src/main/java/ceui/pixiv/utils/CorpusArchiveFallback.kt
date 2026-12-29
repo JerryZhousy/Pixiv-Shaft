@@ -1,15 +1,19 @@
 package ceui.pixiv.utils
 
-import ceui.lisa.activities.Shaft
+import ceui.lisa.models.ObjectSpec
 import ceui.lisa.models.ProfileBean
 import ceui.lisa.models.UserDetailResponse
 import ceui.lisa.models.WorkspaceBean
 import ceui.loxia.Novel
+import ceui.loxia.User
 import ceui.pixiv.api.Client
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.cache.ObjectPool
+import ceui.pixiv.cache.withoutViewerState
 import ceui.pixiv.shaftapi.ArtistHubItem
+import ceui.pixiv.ui.prime.CorpusTopicSupport
 import ceui.pixiv.ui.prime.corpusMaxRestrict
+import ceui.pixiv.ui.usage.MembershipTier
 import com.google.gson.Gson
 import com.google.gson.JsonElement
 import java.util.Collections
@@ -35,7 +39,7 @@ object CorpusArchiveFallback {
     private const val MAX_TRACKED_IDS = 256
 
     private val archiveGson: Gson by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        runCatching { Shaft.sGson }.getOrNull() ?: Gson()
+        Gson()
     }
 
     private val recoveredIllustIds: MutableMap<Long, Boolean> = Collections.synchronizedMap(
@@ -56,6 +60,14 @@ object CorpusArchiveFallback {
 
     fun isArchivedNovel(id: Long): Boolean = recoveredNovelIds.containsKey(id)
 
+    fun clearArchivedIllust(id: Long) {
+        recoveredIllustIds.remove(id)
+    }
+
+    fun clearArchivedNovel(id: Long) {
+        recoveredNovelIds.remove(id)
+    }
+
     /**
      * 只有「Pixiv 明确回复不可见/删除」才允许触发归档兜底：
      * - `error == null`（例如 app-api 返回 `visible=false` 且 web-api 也无此作）；
@@ -74,8 +86,9 @@ object CorpusArchiveFallback {
         illustId: Long,
         r18: Int = corpusMaxRestrict(),
         updatePool: Boolean = true,
+        hasProAccess: Boolean = CorpusTopicSupport.hasTierAccess(MembershipTier.PRO),
     ): Illust? {
-        if (illustId <= 0L) return null
+        if (illustId <= 0L || !hasProAccess) return null
         return withContext(Dispatchers.IO) {
             try {
                 val resp = withTimeoutOrNull(FALLBACK_TIMEOUT_MS) {
@@ -89,7 +102,6 @@ object CorpusArchiveFallback {
                 recoveredIllustIds[illustId] = true
                 if (updatePool) {
                     ObjectPool.seedUntrusted(illust)
-                    illust.user?.let { ObjectPool.update(it) }
                 }
                 Timber.d("Recovered illust=%d from PixShaft archive (source=%s)", illustId, body.source)
                 illust
@@ -105,8 +117,9 @@ object CorpusArchiveFallback {
     suspend fun fetchArchivedNovel(
         novelId: Long,
         r18: Int = corpusMaxRestrict(),
+        hasProAccess: Boolean = CorpusTopicSupport.hasTierAccess(MembershipTier.PRO),
     ): Novel? {
-        if (novelId <= 0L) return null
+        if (novelId <= 0L || !hasProAccess) return null
         return withContext(Dispatchers.IO) {
             try {
                 val resp = withTimeoutOrNull(FALLBACK_TIMEOUT_MS) {
@@ -118,8 +131,7 @@ object CorpusArchiveFallback {
                 val novel = parseArchivedNovel(body.work, expectedId = novelId, gson = archiveGson)
                     ?: return@withContext null
                 recoveredNovelIds[novelId] = true
-                ObjectPool.update(novel)
-                novel.user?.let { ObjectPool.update(it) }
+                seedUntrustedNovel(novel)
                 Timber.d("Recovered novel=%d from PixShaft archive (source=%s)", novelId, body.source)
                 novel
             } catch (ce: CancellationException) {
@@ -134,8 +146,9 @@ object CorpusArchiveFallback {
     suspend fun fetchArchivedArtistDetail(
         userId: Long,
         r18: Int = corpusMaxRestrict(),
+        hasMaxAccess: Boolean = CorpusTopicSupport.hasTierAccess(MembershipTier.MAX),
     ): UserDetailResponse? {
-        if (userId <= 0L) return null
+        if (userId <= 0L || !hasMaxAccess) return null
         return withContext(Dispatchers.IO) {
             try {
                 val resp = withTimeoutOrNull(FALLBACK_TIMEOUT_MS) {
@@ -157,6 +170,21 @@ object CorpusArchiveFallback {
         }
     }
 
+    internal fun seedUntrustedNovel(novel: Novel) {
+        val sanitized = novel.copy(is_bookmarked = null, user = novel.user?.withoutViewerState())
+        val authorId = sanitized.user?.id ?: 0L
+        val authorAbsent =
+            authorId > 0L &&
+                ObjectPool.current<User>(authorId) == null &&
+                ObjectPool.currentUserFollowed(authorId) == null
+        ObjectPool.markViewerStateUntrusted(sanitized.id, ObjectSpec.KNovel)
+        ObjectPool.update(sanitized)
+        sanitized.user?.let { ObjectPool.update(it) }
+        if (authorAbsent) {
+            ObjectPool.markViewerStateUntrusted(authorId, ObjectSpec.KUser)
+        }
+    }
+
     internal fun parseArchivedIllust(
         raw: JsonElement?,
         expectedId: Long,
@@ -169,7 +197,7 @@ object CorpusArchiveFallback {
             !parsed.image_urls?.medium.isNullOrBlank() ||
             !parsed.image_urls?.square_medium.isNullOrBlank()
         if (!hasAnyImage) return null
-        return parsed.copy(visible = true, is_bookmarked = false)
+        return parsed.withoutViewerState().copy(visible = true)
     }
 
     internal fun parseArchivedNovel(
@@ -180,7 +208,11 @@ object CorpusArchiveFallback {
         if (raw == null || !raw.isJsonObject) return null
         val parsed = runCatching { gson.fromJson(raw, Novel::class.java) }.getOrNull() ?: return null
         if (parsed.id != expectedId || parsed.id <= 0L) return null
-        return parsed.copy(visible = true, is_bookmarked = false)
+        return parsed.copy(
+            visible = true,
+            is_bookmarked = null,
+            user = parsed.user?.withoutViewerState(),
+        )
     }
 
     internal fun mapArtistArchiveToUserDetail(
@@ -192,8 +224,7 @@ object CorpusArchiveFallback {
 
         val profileMeta = item.profile
         val stats = item.stats
-        val user = rawUser.copy(
-            is_followed = false,
+        val user = rawUser.withoutViewerState().copy(
             is_accept_request = profileMeta?.is_accept_request ?: rawUser.is_accept_request,
             is_premium = profileMeta?.is_premium ?: rawUser.is_premium,
             comment = rawUser.comment?.takeIf { it.isNotBlank() } ?: profileMeta?.comment_snippet,

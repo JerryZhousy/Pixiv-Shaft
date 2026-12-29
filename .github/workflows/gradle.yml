@@ -89,8 +89,9 @@ jobs:
         name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # 使用独立 JVM 进程的 ktlint-cli 校验本次变更涉及的 Kotlin 代码风格（新增文件全量、修改文件增量行），
-      # 既避免 kotlinter 污染 buildscript classpath，也防止旧文件历史风格债阻塞小改动 PR。
+      # 使用独立 JVM 进程的 ktlint-cli：
+      # 1. ktlint_changed.py 校验本次变更（新增文件全量、非 app 严格模块全量、app 修改行增量）并守卫基线不含非 app 模块；
+      # 2. ./gradlew ktlintCheck 执行全仓校验（14 个非 app 模块零基线全量通过 + app 走 config/ktlint-baseline.xml 棘轮）。
       - &check_ktlint
         name: Check Kotlin formatting (ktlint)
         env:
@@ -99,21 +100,23 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             if git rev-parse --verify -q HEAD^2 >/dev/null; then
-              python3 scripts/ktlint_changed.py --base HEAD^1 --head HEAD
+              python3 scripts/ktlint_changed.py --base HEAD^1 --head HEAD --verify-baseline config/ktlint-baseline.xml
             else
-              python3 scripts/ktlint_changed.py --base "$PR_BASE_SHA" --head HEAD --triple-dot
+              python3 scripts/ktlint_changed.py --base "$PR_BASE_SHA" --head HEAD --triple-dot --verify-baseline config/ktlint-baseline.xml
             fi
           elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ]; then
-            python3 scripts/ktlint_changed.py --base "$PUSH_BEFORE_SHA" --head HEAD
+            python3 scripts/ktlint_changed.py --base "$PUSH_BEFORE_SHA" --head HEAD --verify-baseline config/ktlint-baseline.xml
           else
-            python3 scripts/ktlint_changed.py --base HEAD~1 --head HEAD
+            python3 scripts/ktlint_changed.py --base HEAD~1 --head HEAD --verify-baseline config/ktlint-baseline.xml
           fi
+          ./gradlew ktlintCheck
 
       - name: Run GitHub app and library unit tests
         shell: bash
         env:
           LIBRARY_UNIT_TEST_TASKS: &library_unit_test_tasks >-
             :actionqueue:testDebugUnitTest :sync:testDebugUnitTest :applock:testDebugUnitTest :communication:test
+            :lint-rules:test :baselineprofile:compileGithubNonMinifiedReleaseKotlin
             :feeds:testDebugUnitTest :websocket:testDebugUnitTest :banner:testDebugUnitTest :panel:testDebugUnitTest
             :models:testDebugUnitTest :progressmanager:testDebugUnitTest :safe:testDebugUnitTest :witstudio:testDebugUnitTest
         run: |
@@ -353,6 +356,24 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # 托管 runner 上直调 ktlint-cli fat jar（现场从多个 Maven 镜像 / GitHub Releases 拉取），
+      # 完全不碰 Gradle cache，格式问题可以在拉取大缓存前秒级 fail fast。
+      - name: Check Kotlin formatting (ktlint)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify -q HEAD^2 >/dev/null; then
+              python3 scripts/ktlint_changed.py --download-ktlint --base HEAD^1 --head HEAD --verify-baseline config/ktlint-baseline.xml
+            else
+              python3 scripts/ktlint_changed.py --download-ktlint --base "$PR_BASE_SHA" --head HEAD --triple-dot --verify-baseline config/ktlint-baseline.xml
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ]; then
+            python3 scripts/ktlint_changed.py --download-ktlint --base "$PUSH_BEFORE_SHA" --head HEAD --verify-baseline config/ktlint-baseline.xml
+          else
+            python3 scripts/ktlint_changed.py --download-ktlint --base HEAD~1 --head HEAD --verify-baseline config/ktlint-baseline.xml
+          fi
       - *grant_gradlew
       - &restore_hosted_cache
         name: Restore classic Linux Gradle cache
@@ -380,7 +401,6 @@ jobs:
           find . -maxdepth 1 -regextype posix-extended -type f -regex '\./[0-9a-f]{32}' -printf '%f\n' \
             | LC_ALL=C sort > "$RUNNER_TEMP/initial-gradle-cache-entries"
 
-      - *check_ktlint
       # 该任务图先编译 App 的库依赖与 GitHub Debug，单测和 lint 留给后续 runner。
       - name: Warm library compilation and GitHub Debug
         shell: bash
@@ -648,6 +668,15 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Set up Rust Android targets
+        shell: bash
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Restore classic Linux Gradle cache
         if: runner.os == 'Linux'
@@ -953,6 +982,7 @@ jobs:
               - '**/dao/**'
               - '**/entity/**'
               - 'app/src/main/cpp/**'
+              - 'app/src/main/rust/**'
               - '**/CMakeLists.txt'
               - '**/proguard*.pro'
               - '**/consumer-rules.pro'
@@ -1004,6 +1034,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Set up Rust Android targets
+        if: steps.check_run.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Restore classic Linux Gradle cache
         if: steps.check_run.outputs.should_run == 'true' && runner.os == 'Linux'

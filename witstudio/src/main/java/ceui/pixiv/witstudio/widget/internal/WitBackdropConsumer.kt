@@ -26,7 +26,7 @@ internal object WitBackdropConsumers {
     internal fun planPatch(view: View, canvasEdge: Int): WitLiquidGlassBudget.PatchPlan = when (view) {
         is WitLiquidGlassView -> view.planPatch(canvasEdge)
         is WitScrollEdgeBlurView -> view.planPatch(canvasEdge)
-        else -> WitLiquidGlassBudget.PatchPlan(0L, 1f)
+        else -> WitLiquidGlassBudget.EMPTY_PLAN
     }
 
     @RequiresApi(31)
@@ -49,4 +49,7 @@ internal object WitBackdropConsumers {
             is WitScrollEdgeBlurView -> view.onHostQualityChanged()
         }
     }
+
+    internal fun consumeSkipHostInvalidate(view: View): Boolean =
+        (view as? WitScrollEdgeBlurView)?.consumeSkipHostInvalidate() == true
 }

@@ -688,6 +688,9 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
             return;
         }
         boolean isFloating = Shaft.sSettings.isBottomBarFloating();
+        if (bottomBarAutoHide != null) {
+            bottomBarAutoHide.setFloatingMode(isFloating);
+        }
         boolean hideLabels = Shaft.sSettings.isBottomBarHideLabels();
         int targetLabelMode =
                 hideLabels
@@ -906,7 +909,7 @@ public class MainActivity extends BaseActivity<ActivityCoverBinding>
                             (ViewGroup.MarginLayoutParams) baseBind.bottomBarFrame.getLayoutParams();
                     int bottomMargin = lp != null ? lp.bottomMargin : 0;
                     int barHeight =
-                            baseBind.bottomBarFrame.getVisibility() == View.VISIBLE
+                            baseBind.bottomBarFrame.getVisibility() != View.GONE
                                     ? (baseBind.bottomBarFrame.getHeight() + bottomMargin)
                                     : 0;
                     int bottom = Math.max(navBars.bottom, barHeight);

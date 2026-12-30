@@ -290,11 +290,10 @@ object AppUpdateChecker {
         return MMKV.defaultMMKV().decodeString(KEY_SKIPPED_VERSION, "") == version
     }
 
-    fun selectLatestRelease(releases: List<GitHubRelease>): GitHubRelease? {
-        return releases.firstOrNull {
+    fun selectLatestRelease(releases: List<GitHubRelease>): GitHubRelease? =
+        releases.firstOrNull {
             !it.draft && !it.prerelease && isVersionTag(it.tagName)
         }
-    }
 
     fun parseBaseVersion(raw: String): String {
         val clean = raw.trim().removePrefix("v").removePrefix("V")

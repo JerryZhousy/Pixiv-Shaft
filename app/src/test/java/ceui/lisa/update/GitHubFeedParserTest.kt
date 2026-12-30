@@ -63,7 +63,7 @@ class GitHubFeedParserTest {
         val asset = latest.assets!![0]
         assertEquals("PixShaft_4.9.6_classic.apk", asset.name)
         assertEquals(
-            "https://github.com/CeuiLiSA/Pixiv-Shaft/releases/download/v4.9.6/PixShaft_4.9.6_classic.apk",
+            "https://github.com/JerryZhousy/Pixiv-Shaft/releases/download/v4.9.6/PixShaft_4.9.6_classic.apk",
             asset.downloadUrl
         )
 
@@ -78,6 +78,7 @@ class GitHubFeedParserTest {
         assertTrue(GitHubFeedParser.isVersionTag("V4.9.6"))
         assertTrue(GitHubFeedParser.isVersionTag("4.9.6"))
         assertTrue(GitHubFeedParser.isVersionTag("v5.0.0-rc1"))
+        assertTrue(GitHubFeedParser.isVersionTag("v4.9.17-graygoo.12"))
 
         assertFalse(GitHubFeedParser.isVersionTag("sticker-assets"))
         assertFalse(GitHubFeedParser.isVersionTag("sakura-1.5b-v1"))
@@ -123,6 +124,9 @@ class GitHubFeedParserTest {
         assertTrue(AppUpdateChecker.isNewerVersion("4.10.0", "4.9.9"))
         assertFalse(AppUpdateChecker.isNewerVersion("4.9.6", "4.9.6"))
         assertFalse(AppUpdateChecker.isNewerVersion("4.9.5", "4.9.6"))
+        assertTrue(AppUpdateChecker.isNewerVersion("4.9.17-graygoo.12", "4.9.17-graygoo.11"))
+        assertFalse(AppUpdateChecker.isNewerVersion("4.9.17-graygoo.11", "4.9.17-graygoo.11"))
+        assertFalse(AppUpdateChecker.isNewerVersion("4.9.17-graygoo.10", "4.9.17-graygoo.11"))
     }
 
     @Test
@@ -133,7 +137,7 @@ class GitHubFeedParserTest {
         assertNotNull(apk)
         assertEquals("PixShaft_4.9.6_classic.apk", apk?.name)
         assertEquals(
-            "https://github.com/CeuiLiSA/Pixiv-Shaft/releases/download/v4.9.6/PixShaft_4.9.6_classic.apk",
+            "https://github.com/JerryZhousy/Pixiv-Shaft/releases/download/v4.9.6/PixShaft_4.9.6_classic.apk",
             apk?.downloadUrl
         )
     }

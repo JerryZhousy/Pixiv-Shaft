@@ -33,7 +33,7 @@ env:
   CONFLICT_BRANCH: sync/upstream-conflict
   DEFAULT_MAIL_TO: jerryzhousy@gmail.com
   LOCAL_REPO_HINT: D:\Projects\Pixiv-Shaft
-  DOWNSTREAM_WORKFLOW_HINT: CI (gradle.yml)
+  DOWNSTREAM_WORKFLOW_HINT: Build and Release Android (android-release.yml) / CI (gradle.yml)
 
 jobs:
   sync:

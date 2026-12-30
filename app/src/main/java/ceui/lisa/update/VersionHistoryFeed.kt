@@ -55,20 +55,41 @@ internal class VersionHistorySource(
     private val currentVersion: String = BuildConfig.VERSION_NAME,
     private val fromStore: Boolean = BuildConfig.IS_LITE,
     private val fetch: suspend () -> List<GitHubRelease> = { AppUpdateChecker.fetchAllReleases() },
+    private val currentBuildNumber: Int = BuildConfig.FORK_BUILD_NUMBER,
+    private val currentCommitHash: String = BuildConfig.COMMIT_HASH,
 ) : FeedSource<Unit> {
 
     override suspend fun load(cursor: Unit?): FeedPage<Unit> {
         val releases = fetch()
         if (releases.isEmpty()) return FeedPage(emptyList(), null)
         val current = currentVersion
-        val update = releases.first()
-            .takeIf { !fromStore && AppUpdateChecker.isNewerVersion(it.versionName, current) }
+        val latest = AppUpdateChecker.selectLatestRelease(releases)
+        val update = latest?.takeIf {
+            !fromStore && AppUpdateChecker.isReleaseNewer(
+                it,
+                currentVersion = current,
+                currentBuildNumber = currentBuildNumber,
+                currentCommitHash = currentCommitHash,
+            )
+        }
         val items = ArrayList<FeedItem>(releases.size + 1)
         items.add(VersionSummaryItem(current, update))
         releases.forEachIndexed { index, release ->
-            items.add(ReleaseItem(release, release.versionName == current, index == 0))
+            items.add(ReleaseItem(release, isCurrentRelease(release), release === latest || (latest == null && index == 0)))
         }
         return FeedPage(items, null)
+    }
+
+    private fun isCurrentRelease(release: GitHubRelease): Boolean {
+        val remoteBuild = AppUpdateChecker.parseForkBuildNumber(release.tagName)
+            ?: AppUpdateChecker.parseForkBuildNumber(release.name)
+        return if (remoteBuild != null && currentBuildNumber > 0) {
+            AppUpdateChecker.parseBaseVersion(release.tagName) ==
+                AppUpdateChecker.parseBaseVersion(currentVersion) &&
+                remoteBuild == currentBuildNumber
+        } else {
+            release.versionName == currentVersion
+        }
     }
 }
 

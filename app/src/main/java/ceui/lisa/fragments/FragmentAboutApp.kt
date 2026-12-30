@@ -40,8 +40,13 @@ class FragmentAboutApp : BaseLazyFragment<FragmentAboutBinding>() {
     override fun initData() {
         baseBind.toolbar.setNavigationOnClickListener { mActivity.finish() }
 
+        val displayVersion = if (BuildConfig.FORK_BUILD_NUMBER > 0) {
+            "${Common.getAppVersionName(mContext)}.graygoo+${BuildConfig.FORK_BUILD_NUMBER}"
+        } else {
+            Common.getAppVersionName(mContext)
+        }
         baseBind.appVersion.text = "%s (%s) "
-            .format(Common.getAppVersionName(mContext), Common.getAppVersionCode(mContext))
+            .format(displayVersion, Common.getAppVersionCode(mContext))
 
         if (BuildConfig.IS_LITE) {
             // lite 版没有更新/版本历史两行，版本行独立成单行圆角卡
@@ -195,7 +200,7 @@ class FragmentAboutApp : BaseLazyFragment<FragmentAboutBinding>() {
             baseBind.aboutAppIcon.setOnClickListener(openDeveloperBadge)
             baseBind.developerBadge.setOnClickListener(openDeveloperBadge)
             baseBind.projectWebsite.setOnClickListener {
-                WebLinkHelper.openUrl(requireContext(), "https://github.com/CeuiLiSA/Pixiv-Shaft")
+                WebLinkHelper.openUrl(requireContext(), "https://github.com/JerryZhousy/Pixiv-Shaft")
             }
         }
     }

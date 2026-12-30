@@ -8,7 +8,10 @@ data class GitHubRelease(
     @SerializedName("body") val body: String?,
     @SerializedName("published_at") val publishedAt: String?,
     @SerializedName("html_url") val htmlUrl: String?,
-    @SerializedName("assets") val assets: List<GitHubAsset>?
+    @SerializedName("assets") val assets: List<GitHubAsset>?,
+    @SerializedName("target_commitish") val targetCommitish: String? = null,
+    @SerializedName("draft") val draft: Boolean = false,
+    @SerializedName("prerelease") val prerelease: Boolean = false
 )
 
 data class GitHubAsset(

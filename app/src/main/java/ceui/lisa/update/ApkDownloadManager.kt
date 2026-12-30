@@ -419,7 +419,7 @@ class ApkDownloadManager @Inject constructor(private val app: Application) {
 
         // 当前版本已经比记录里的新 → 这个包已经装上去了，清干净。
         // 只在「严格更新」时清：同版本留着（调试长按会下当前版本，重启就没了会很迷惑）。
-        if (AppUpdateChecker.isNewerVersion(BuildConfig.VERSION_NAME, rec.versionName)) {
+        if (AppUpdateChecker.isInstalledNewerThan(rec.versionName)) {
             deleteAllFiles()
             clearRecord()
             publish(null, Phase.IDLE)

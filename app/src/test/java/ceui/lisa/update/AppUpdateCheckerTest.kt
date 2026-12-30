@@ -181,4 +181,96 @@ class AppUpdateCheckerTest {
             AppUpdateChecker.apiOverride = null
         }
     }
+
+    @Test
+    fun `selectLatestRelease skips draft prerelease and non-version tags`() {
+        val draft = GitHubRelease(
+            tagName = "v9.9.9-graygoo.10",
+            name = "Shaft 9.9.9.graygoo+10",
+            body = "",
+            publishedAt = null,
+            htmlUrl = null,
+            assets = emptyList(),
+            draft = true,
+        )
+        val pre = draft.copy(tagName = "v9.9.9-graygoo.9", draft = false, prerelease = true)
+        val assetOnly = draft.copy(tagName = "sticker-assets", draft = false, prerelease = false)
+        val valid = draft.copy(tagName = "v9.9.9-graygoo.8", draft = false, prerelease = false)
+
+        val selected = AppUpdateChecker.selectLatestRelease(listOf(draft, pre, assetOnly, valid))
+        assertEquals("v9.9.9-graygoo.8", selected?.tagName)
+    }
+
+    @Test
+    fun `fork build number and commit hash comparisons match release semantics`() {
+        val release = GitHubRelease(
+            tagName = "v4.9.17-graygoo.101",
+            name = "Shaft 4.9.17.graygoo+101",
+            body = "",
+            publishedAt = null,
+            htmlUrl = null,
+            assets = emptyList(),
+            targetCommitish = "abcdef1234567890abcdef1234567890abcdef12",
+        )
+
+        // 更高构建号 -> 有更新
+        assertFalse(
+            AppUpdateChecker.isReleaseUpToDate(
+                release,
+                currentVersion = "4.9.17",
+                currentBuildNumber = 100,
+                currentCommitHash = "1234567890abcdef1234567890abcdef12345678",
+            )
+        )
+        // 本地构建号更高 -> 已是最新
+        assertTrue(
+            AppUpdateChecker.isReleaseUpToDate(
+                release,
+                currentVersion = "4.9.17",
+                currentBuildNumber = 102,
+                currentCommitHash = "1234567890abcdef1234567890abcdef12345678",
+            )
+        )
+        // 构建号相同但 commit 不同 -> 有更新
+        assertFalse(
+            AppUpdateChecker.isReleaseUpToDate(
+                release,
+                currentVersion = "4.9.17",
+                currentBuildNumber = 101,
+                currentCommitHash = "1111111111111111111111111111111111111111",
+            )
+        )
+        // 构建号与 commit 都相同 -> 已是最新
+        assertTrue(
+            AppUpdateChecker.isReleaseUpToDate(
+                release,
+                currentVersion = "4.9.17",
+                currentBuildNumber = 101,
+                currentCommitHash = "abcdef1234567890abcdef1234567890abcdef12",
+            )
+        )
+        // 上游基础版本更高 -> 视为有更新
+        assertFalse(
+            AppUpdateChecker.isReleaseUpToDate(
+                release.copy(tagName = "v4.9.18-graygoo.1"),
+                currentVersion = "4.9.17",
+                currentBuildNumber = 999,
+                currentCommitHash = "abcdef1234567890abcdef1234567890abcdef12",
+            )
+        )
+        // 本地基础版本更高 -> 已是最新
+        assertTrue(
+            AppUpdateChecker.isReleaseUpToDate(
+                release,
+                currentVersion = "4.9.18",
+                currentBuildNumber = 0,
+                currentCommitHash = "",
+            )
+        )
+        // 清理已下载 APK：仅在本地严格更新时返回 true
+        assertTrue(AppUpdateChecker.isInstalledNewerThan("4.9.17-graygoo.101", "4.9.17", 102))
+        assertFalse(AppUpdateChecker.isInstalledNewerThan("4.9.17-graygoo.101", "4.9.17", 101))
+        assertFalse(AppUpdateChecker.isInstalledNewerThan("4.9.17-graygoo.101", "4.9.17", 100))
+        assertTrue(AppUpdateChecker.isInstalledNewerThan("4.9.17-graygoo.101", "4.9.18", 0))
+    }
 }

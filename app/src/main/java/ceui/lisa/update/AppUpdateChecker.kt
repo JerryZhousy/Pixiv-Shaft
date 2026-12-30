@@ -32,6 +32,9 @@ object AppUpdateChecker {
     private const val KEY_LAST_CHECK_TIME = "update_last_check_time"
     private const val KEY_SKIPPED_VERSION = "update_skipped_version"
     private const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
+    private val BASE_VERSION_REGEX = Regex("""^(\d+(?:\.\d+)*)""")
+    private val FORK_BUILD_NUMBER_REGEX = Regex("""(?:-graygoo\.|\.graygoo\+|\+)(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val COMMIT_SHA_REGEX = Regex("""^[0-9a-fA-F]{7,40}$""")
 
     @androidx.annotation.VisibleForTesting
     internal var apiOverride: GitHubApi? = null
@@ -208,11 +211,10 @@ object AppUpdateChecker {
         if (!GithubProxy.isEnabled()) {
             try {
                 val feedReleases = fetchReleasesFromFeed()
-                val latestRelease = feedReleases.firstOrNull { isVersionTag(it.tagName) }
+                val latestRelease = selectLatestRelease(feedReleases)
                 if (latestRelease != null) {
                     val remoteVersion = latestRelease.tagName.removePrefix("v").removePrefix("V")
-                    val currentVersion = BuildConfig.VERSION_NAME
-                    return@withContext if (isNewerVersion(remoteVersion, currentVersion)) {
+                    return@withContext if (isReleaseNewer(latestRelease)) {
                         UpdateResult.UpdateAvailable(fetchFullRelease(latestRelease))
                     } else {
                         UpdateResult.NoUpdate(remoteVersion)
@@ -227,7 +229,13 @@ object AppUpdateChecker {
 
         // 降级：走原有的 GitHub API 端点
         val release = try {
-            api.getLatestRelease(GitHubApi.OWNER, GitHubApi.REPO)
+            val latest = api.getLatestRelease(GitHubApi.OWNER, GitHubApi.REPO)
+            if (!latest.draft && !latest.prerelease && isVersionTag(latest.tagName)) {
+                latest
+            } else {
+                selectLatestRelease(api.getReleases(GitHubApi.OWNER, GitHubApi.REPO, perPage = 20))
+                    ?: latest
+            }
         } catch (e: Exception) {
             if (isRateLimit(e)) {
                 val reset = extractResetEpochSeconds(e)
@@ -237,8 +245,7 @@ object AppUpdateChecker {
             }
         }
         val remoteVersion = release.tagName.removePrefix("v").removePrefix("V")
-        val currentVersion = BuildConfig.VERSION_NAME
-        if (isNewerVersion(remoteVersion, currentVersion)) {
+        if (isReleaseNewer(release)) {
             UpdateResult.UpdateAvailable(release)
         } else {
             UpdateResult.NoUpdate(remoteVersion)
@@ -283,15 +290,90 @@ object AppUpdateChecker {
         return MMKV.defaultMMKV().decodeString(KEY_SKIPPED_VERSION, "") == version
     }
 
-    fun isNewerVersion(remote: String, current: String): Boolean {
-        val remoteParts = remote.split(".").mapNotNull { it.toIntOrNull() }
-        val currentParts = current.split(".").mapNotNull { it.toIntOrNull() }
+    fun selectLatestRelease(releases: List<GitHubRelease>): GitHubRelease? {
+        return releases.firstOrNull {
+            !it.draft && !it.prerelease && isVersionTag(it.tagName)
+        }
+    }
+
+    fun parseBaseVersion(raw: String): String {
+        val clean = raw.trim().removePrefix("v").removePrefix("V")
+        return BASE_VERSION_REGEX.find(clean)?.groupValues?.get(1) ?: clean
+    }
+
+    fun parseForkBuildNumber(raw: String?): Int? {
+        if (raw.isNullOrBlank()) return null
+        return FORK_BUILD_NUMBER_REGEX.find(raw.trim())?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun compareBaseVersions(remote: String, current: String): Int {
+        val remoteParts = parseBaseVersion(remote).split(".").mapNotNull { it.toIntOrNull() }
+        val currentParts = parseBaseVersion(current).split(".").mapNotNull { it.toIntOrNull() }
         val maxLen = maxOf(remoteParts.size, currentParts.size)
         for (i in 0 until maxLen) {
             val r = remoteParts.getOrElse(i) { 0 }
             val c = currentParts.getOrElse(i) { 0 }
-            if (r > c) return true
-            if (r < c) return false
+            if (r != c) return r.compareTo(c)
+        }
+        return 0
+    }
+
+    fun isReleaseUpToDate(
+        release: GitHubRelease,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        currentBuildNumber: Int = BuildConfig.FORK_BUILD_NUMBER,
+        currentCommitHash: String = BuildConfig.COMMIT_HASH,
+    ): Boolean {
+        val baseCmp = compareBaseVersions(release.tagName, currentVersion)
+        if (baseCmp > 0) return false
+        if (baseCmp < 0) return true
+
+        val remoteCommit = release.targetCommitish?.trim().orEmpty()
+        val localCommit = currentCommitHash.trim()
+        val hasCommitInfo = COMMIT_SHA_REGEX.matches(remoteCommit) && COMMIT_SHA_REGEX.matches(localCommit)
+        val commitMatches = hasCommitInfo && (
+            remoteCommit.equals(localCommit, ignoreCase = true) ||
+                remoteCommit.startsWith(localCommit, ignoreCase = true) ||
+                localCommit.startsWith(remoteCommit, ignoreCase = true)
+            )
+
+        val remoteBuild = parseForkBuildNumber(release.tagName) ?: parseForkBuildNumber(release.name)
+        if (remoteBuild != null) {
+            if (currentBuildNumber > remoteBuild) return true
+            if (currentBuildNumber < remoteBuild) return false
+            return !hasCommitInfo || commitMatches
+        }
+
+        if (hasCommitInfo) return commitMatches
+        return true
+    }
+
+    fun isReleaseNewer(
+        release: GitHubRelease,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        currentBuildNumber: Int = BuildConfig.FORK_BUILD_NUMBER,
+        currentCommitHash: String = BuildConfig.COMMIT_HASH,
+    ): Boolean = !isReleaseUpToDate(release, currentVersion, currentBuildNumber, currentCommitHash)
+
+    fun isInstalledNewerThan(
+        remoteVersionOrTag: String,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        currentBuildNumber: Int = BuildConfig.FORK_BUILD_NUMBER,
+    ): Boolean {
+        val baseCmp = compareBaseVersions(remoteVersionOrTag, currentVersion)
+        if (baseCmp < 0) return true
+        if (baseCmp > 0) return false
+        val remoteBuild = parseForkBuildNumber(remoteVersionOrTag) ?: return false
+        return currentBuildNumber > remoteBuild
+    }
+
+    fun isNewerVersion(remote: String, current: String): Boolean {
+        val baseCmp = compareBaseVersions(remote, current)
+        if (baseCmp != 0) return baseCmp > 0
+        val remoteBuild = parseForkBuildNumber(remote)
+        val currentBuild = parseForkBuildNumber(current)
+        if (remoteBuild != null && currentBuild != null) {
+            return remoteBuild > currentBuild
         }
         return false
     }
@@ -302,6 +384,8 @@ object AppUpdateChecker {
             it.name.endsWith(".apk") && it.name.contains("github", ignoreCase = true)
         } ?: assets.firstOrNull {
             it.name.endsWith(".apk") && it.name.contains("release", ignoreCase = true)
+        } ?: assets.firstOrNull {
+            it.name.endsWith(".apk") && it.name.contains("classic", ignoreCase = true)
         } ?: assets.firstOrNull {
             it.name.endsWith(".apk")
         }

@@ -2509,6 +2509,17 @@ public class Settings {
         this.artworkV3AutoExpandMultiPage = artworkV3AutoExpandMultiPage;
     }
 
+    // 作品一级详情页：图片完整自适应（issue #1498），按原比例完整放入可视区域，独立于「平板适配排版」，默认关闭
+    private boolean illustDetailFitViewport = false;
+
+    public boolean isIllustDetailFitViewport() {
+        return illustDetailFitViewport;
+    }
+
+    public void setIllustDetailFitViewport(boolean illustDetailFitViewport) {
+        this.illustDetailFitViewport = illustDetailFitViewport;
+    }
+
     // 插画V3详情页 / 二级大图页：悬浮胶囊水平位置（issue #1090）。
     // 0=居中（默认），1=靠左，2=靠右；靠边时收藏心固定在外侧，下载/收藏顺序设置只在居中时生效。
     public static final int ARTWORK_V3_FAB_POSITION_CENTER = 0;
@@ -2591,6 +2602,56 @@ public class Settings {
 
     public void setShowChatRoomPushBanner(boolean showChatRoomPushBanner) {
         this.showChatRoomPushBanner = showChatRoomPushBanner;
+    }
+
+    // ── 一级插画详情页首图预加载（issue #1499） ─────────────────────────────────
+    // 仅在 VActivity 左右滑切换不同作品时生效，只提前缓存相邻作品的首图并遵循原图设置。
+    // 上限保持保守（后 0..5、前 0..3、并发 1..3），配合停留防抖、当前页优先、发车间隔与
+    // 429 冷却，避免随便点开一张图就突发请求触发 Pixiv 限流。
+    public static final int DETAIL_PREFETCH_FORWARD_MIN = 0;
+    public static final int DETAIL_PREFETCH_FORWARD_MAX = 5;
+    public static final int DETAIL_PREFETCH_FORWARD_DEFAULT = 2;
+
+    public static final int DETAIL_PREFETCH_BACKWARD_MIN = 0;
+    public static final int DETAIL_PREFETCH_BACKWARD_MAX = 3;
+    public static final int DETAIL_PREFETCH_BACKWARD_DEFAULT = 1;
+
+    public static final int DETAIL_PREFETCH_CONCURRENCY_MIN = 1;
+    public static final int DETAIL_PREFETCH_CONCURRENCY_MAX = 3;
+    public static final int DETAIL_PREFETCH_CONCURRENCY_DEFAULT = 1;
+
+    private int detailPrefetchForwardCount = DETAIL_PREFETCH_FORWARD_DEFAULT;
+    private int detailPrefetchBackwardCount = DETAIL_PREFETCH_BACKWARD_DEFAULT;
+    private int detailPrefetchConcurrency = DETAIL_PREFETCH_CONCURRENCY_DEFAULT;
+
+    public int getDetailPrefetchForwardCount() {
+        return clampInt(detailPrefetchForwardCount, DETAIL_PREFETCH_FORWARD_MIN, DETAIL_PREFETCH_FORWARD_MAX);
+    }
+
+    public void setDetailPrefetchForwardCount(int count) {
+        this.detailPrefetchForwardCount = clampInt(count, DETAIL_PREFETCH_FORWARD_MIN, DETAIL_PREFETCH_FORWARD_MAX);
+    }
+
+    public int getDetailPrefetchBackwardCount() {
+        return clampInt(detailPrefetchBackwardCount, DETAIL_PREFETCH_BACKWARD_MIN, DETAIL_PREFETCH_BACKWARD_MAX);
+    }
+
+    public void setDetailPrefetchBackwardCount(int count) {
+        this.detailPrefetchBackwardCount = clampInt(count, DETAIL_PREFETCH_BACKWARD_MIN, DETAIL_PREFETCH_BACKWARD_MAX);
+    }
+
+    public int getDetailPrefetchConcurrency() {
+        return clampInt(detailPrefetchConcurrency, DETAIL_PREFETCH_CONCURRENCY_MIN, DETAIL_PREFETCH_CONCURRENCY_MAX);
+    }
+
+    public void setDetailPrefetchConcurrency(int count) {
+        this.detailPrefetchConcurrency = clampInt(count, DETAIL_PREFETCH_CONCURRENCY_MIN, DETAIL_PREFETCH_CONCURRENCY_MAX);
+    }
+
+    private static int clampInt(int value, int min, int max) {
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
     }
 
     public float getCustomZoomAddScale() {

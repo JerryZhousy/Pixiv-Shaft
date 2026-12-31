@@ -174,20 +174,75 @@
                         android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- 系列:强调色 + medium 字重,是整条目唯一常驻的彩色文本,打破灰阶单调 -->
-                <TextView
-                    android:id="@+id/series"
+                <!-- 系列:强调色 + medium 字重,是整条目唯一常驻的彩色文本,打破灰阶单调；
+                     右侧可选「系列已藏」胶囊（仅关注动态页开启，其余列表 GONE）。 -->
+                <androidx.constraintlayout.widget.ConstraintLayout
+                    android:id="@+id/series_row"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    style="@style/textMontserratMedium"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/v3_text_2"
-                    android:textSize="12sp"
-                    android:visibility="gone"
-                    tools:text="系列: しにもどり"
-                    tools:visibility="visible" />
+                    android:layout_height="wrap_content">
+
+                    <TextView
+                        android:id="@+id/series"
+                        style="@style/textMontserratMedium"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/v3_text_2"
+                        android:textSize="12sp"
+                        android:visibility="gone"
+                        app:layout_constrainedWidth="true"
+                        app:layout_constraintBottom_toBottomOf="parent"
+                        app:layout_constraintEnd_toStartOf="@id/series_bookmarked_badge"
+                        app:layout_constraintHorizontal_bias="0"
+                        app:layout_constraintHorizontal_chainStyle="packed"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintTop_toTopOf="parent"
+                        app:layout_goneMarginEnd="0dp"
+                        tools:text="系列: しにもどり"
+                        tools:visibility="visible" />
+
+                    <LinearLayout
+                        android:id="@+id/series_bookmarked_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_marginTop="3dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="6dp"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="6dp"
+                        android:paddingBottom="2dp"
+                        android:visibility="gone"
+                        app:layout_constraintBottom_toBottomOf="parent"
+                        app:layout_constraintEnd_toEndOf="parent"
+                        app:layout_constraintStart_toEndOf="@id/series"
+                        app:layout_constraintTop_toTopOf="parent"
+                        tools:visibility="visible">
+
+                        <ImageView
+                            android:id="@+id/series_bookmarked_icon"
+                            android:layout_width="10dp"
+                            android:layout_height="10dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_favorite_black_24dp"
+                            app:tint="@color/has_bookmarked" />
+
+                        <TextView
+                            android:id="@+id/series_bookmarked_text"
+                            style="@style/textMontserratMedium"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:text="@string/novel_badge_series_bookmarked"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </androidx.constraintlayout.widget.ConstraintLayout>
 
                 <!-- 作者(左) + 可选「已关注」胶囊 ... 日期(右),紧随标题/系列下方顶对齐排布。 -->
                 <androidx.constraintlayout.widget.ConstraintLayout

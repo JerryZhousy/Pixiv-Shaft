@@ -94,6 +94,7 @@ private val PAYLOAD_NOVEL_PROGRESS = Any()
 private val PAYLOAD_NOVEL_PNR = Any()
 private val PAYLOAD_NOVEL_LAST_CLICKED = Any()
 internal val PAYLOAD_NOVEL_FOLLOW_MARKER = Any()
+internal val PAYLOAD_NOVEL_SERIES_BOOKMARK = Any()
 
 /** 封面 Glide 请求去重 key（存在 ImageView.tag 上）：url + 请求尺寸 + 是否模糊。 */
 private data class NovelImageRequestKey(
@@ -691,6 +692,10 @@ abstract class NovelFeedFragment(
     internal open val showFollowedAuthorMarker: Boolean
         get() = true
 
+    /** 本页是否显示「同系列已收藏」胶囊（仅关注动态页覆写为 true）。 */
+    internal open val showBookmarkedSeriesMarker: Boolean
+        get() = false
+
     /** 条目自带的 `novel.user.is_followed` 是否属于当前用户视角；第三方榜单与本地快照页覆写为 false。 */
     internal open val trustItemFollowState: Boolean
         get() = true
@@ -704,6 +709,12 @@ abstract class NovelFeedFragment(
 
     private val followedAuthorMarkerStore: FollowedAuthorMarkerStore? by lazy(LazyThreadSafetyMode.NONE) {
         requireContext().followedAuthorMarkerStoreOrNull()
+    }
+
+    private var lastSeriesBookmarkRevision = -1L
+
+    private val bookmarkedSeriesMarkerStore: BookmarkedSeriesMarkerStore? by lazy(LazyThreadSafetyMode.NONE) {
+        requireContext().bookmarkedSeriesMarkerStoreOrNull()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -726,6 +737,7 @@ abstract class NovelFeedFragment(
         observeReadingProgressRevision()
         observePnrMarksRevision()
         observeFollowedAuthorMarkerRevision()
+        observeBookmarkedSeriesMarkerRevision()
         titleTranslations.state.observe(viewLifecycleOwner) { state ->
             onNovelTitleTranslationsChanged()
             state.error?.getContentIfNotHandled()?.let { error ->
@@ -747,6 +759,9 @@ abstract class NovelFeedFragment(
         super.onResume()
         if (shouldShowFollowedAuthorMarker) {
             followedAuthorMarkerStore?.ensureStarted()
+        }
+        if (showBookmarkedSeriesMarker) {
+            bookmarkedSeriesMarkerStore?.ensureStarted()
         }
         val bound = boundShowFollowedAuthorMarker
         if (bound != null && bound != shouldShowFollowedAuthorMarker) {
@@ -837,6 +852,7 @@ abstract class NovelFeedFragment(
                 cell.binding.userHead,
                 cell.binding.author,
                 cell.binding.series,
+                cell.binding.seriesBookmarkedBadge,
                 cell.binding.novelTag,
             ).forEach { it.setOnLongClickListener(onCardLongPress) }
             // 封面 / 头像 / 作者名都有独立点击，屏蔽态同样是先取消屏蔽——否则点封面会直接
@@ -904,7 +920,8 @@ abstract class NovelFeedFragment(
                 it === PAYLOAD_NOVEL_BOOKMARK || it === PAYLOAD_NOVEL_SPOILER_CHANGED ||
                     it === PAYLOAD_NOVEL_SELECTION || it === PAYLOAD_NOVEL_TITLE ||
                     it === PAYLOAD_NOVEL_PROGRESS || it === PAYLOAD_NOVEL_PNR ||
-                    it === PAYLOAD_NOVEL_LAST_CLICKED || it === PAYLOAD_NOVEL_FOLLOW_MARKER
+                    it === PAYLOAD_NOVEL_LAST_CLICKED || it === PAYLOAD_NOVEL_FOLLOW_MARKER ||
+                    it === PAYLOAD_NOVEL_SERIES_BOOKMARK
             }
             if (known) {
                 if (cell.item.pnrCollapsedVerdict != null) {
@@ -947,6 +964,11 @@ abstract class NovelFeedFragment(
                         val novel = cell.item.novel
                         val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
                         renderNovelFollowedBadge(cell.binding, novel.user, spoilered)
+                    }
+                    if (payloads.any { it === PAYLOAD_NOVEL_SERIES_BOOKMARK }) {
+                        val novel = cell.item.novel
+                        val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
+                        renderNovelSeriesBookmarkedBadge(cell.binding, novel, spoilered, showSeries)
                     }
                 }
                 if (payloads.any { it === PAYLOAD_NOVEL_LAST_CLICKED }) {
@@ -1166,7 +1188,7 @@ abstract class NovelFeedFragment(
         val ctx = b.root.context
         val palette = V3Palette.from(ctx)
 
-        // 系列：强调色文本 + 点击进小说系列页
+        // 系列：强调色文本 + 点击进小说系列页；右侧可选「系列已藏」胶囊
         val series = novel.series?.takeIf { showSeries }
         if (series != null && !series.title.isNullOrEmpty()) {
             b.series.isVisible = true
@@ -1177,6 +1199,7 @@ abstract class NovelFeedFragment(
             b.series.isVisible = false
             b.series.setOnClickListener(null)
         }
+        renderNovelSeriesBookmarkedBadge(b, novel, spoilered = false, showSeries = showSeries)
 
         b.title.text = novelDisplayTitle(novel.title)
         b.author.text = novel.user?.name ?: ""
@@ -1267,6 +1290,45 @@ abstract class NovelFeedFragment(
         }
     }
 
+    /**
+     * 渲染小说卡的「系列已藏」胶囊（仅开启 [showBookmarkedSeriesMarker] 的页面生效）。
+     * 排除本篇自身后若同系列仍有其他已收藏作品则显示，点按同样进入系列页。
+     */
+    private fun renderNovelSeriesBookmarkedBadge(
+        b: RecyNovelBinding,
+        novel: Novel,
+        spoilered: Boolean,
+        showSeries: Boolean,
+    ) {
+        val seriesId = novel.series?.takeIf { showSeries }?.id ?: 0L
+        val otherCount = if (!spoilered && showBookmarkedSeriesMarker && seriesId > 0L) {
+            bookmarkedSeriesMarkerStore?.bookmarkedOtherCount(novel) ?: 0
+        } else {
+            0
+        }
+        val show = otherCount > 0
+        b.seriesBookmarkedBadge.isVisible = show
+        if (show) {
+            val ctx = b.root.context
+            val palette = V3Palette.from(ctx)
+            b.seriesBookmarkedText.text = if (otherCount > 1) {
+                ctx.getString(R.string.novel_badge_series_bookmarked_count, otherCount)
+            } else {
+                ctx.getString(R.string.novel_badge_series_bookmarked)
+            }
+            b.seriesBookmarkedText.setTextColor(palette.textAccent)
+            b.seriesBookmarkedBadge.background = shape(
+                ctx.dpF(10f),
+                palette.alpha15,
+                palette.alpha30,
+                ctx.hairlinePx(),
+            )
+            b.seriesBookmarkedBadge.setOnClick { openNovelSeries(seriesId) }
+        } else {
+            b.seriesBookmarkedBadge.setOnClickListener(null)
+        }
+    }
+
     /** 绑定本地阅读进度条：屏蔽态强制隐藏，正常态走 [ReaderProgressStore.peekReadingPercent] 无 IO 读口。 */
     private fun bindNovelReadingProgress(b: RecyNovelBinding, novel: Novel, spoilered: Boolean) {
         val percent = if (spoilered) {
@@ -1327,8 +1389,20 @@ abstract class NovelFeedFragment(
             authorLp.width = targetAuthorWidth
             b.author.layoutParams = authorLp
         }
+        val seriesLp = b.series.layoutParams
+        val targetSeriesWidth = if (masked) {
+            androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.MATCH_CONSTRAINT
+        } else {
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        if (seriesLp != null && seriesLp.width != targetSeriesWidth) {
+            seriesLp.width = targetSeriesWidth
+            b.series.layoutParams = seriesLp
+        }
         if (masked) {
             b.followedBadge.isVisible = false
+            b.seriesBookmarkedBadge.isVisible = false
+            b.seriesBookmarkedBadge.setOnClickListener(null)
             b.readingProgress.setProgress(null)
         }
     }
@@ -1488,6 +1562,22 @@ abstract class NovelFeedFragment(
                     if (shouldShowFollowedAuthorMarker) {
                         onNovelFollowedAuthorMarkerChanged()
                     }
+                }
+            }
+        }
+    }
+
+    private fun observeBookmarkedSeriesMarkerRevision() {
+        if (!showBookmarkedSeriesMarker) return
+        val store = bookmarkedSeriesMarkerStore ?: return
+        store.ensureStarted()
+        lastSeriesBookmarkRevision = store.revision.value
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                store.revision.collect { revision ->
+                    if (revision == lastSeriesBookmarkRevision) return@collect
+                    lastSeriesBookmarkRevision = revision
+                    rebindAllNovelCards(PAYLOAD_NOVEL_SERIES_BOOKMARK)
                 }
             }
         }

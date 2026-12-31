@@ -259,6 +259,18 @@ interface BookmarkMirrorDao {
     @Query("SELECT DISTINCT targetId FROM bookmark_mirror_table WHERE shelfKey IN (:publicKey, :privateKey)")
     fun mirroredFollowedUserIds(publicKey: String, privateKey: String): List<Long>
 
+    /** 当前账号本地小说收藏镜像中所有归属系列的作品（公开/悄悄合并，走 shelfKey+seriesId 复合索引）。 */
+    fun allMirroredNovelSeriesWorks(ownerUid: Long): List<MirroredSeriesWork> = mirroredNovelSeriesWorks(
+        publicKey = BookmarkShelf(ownerUid, MirrorContentType.NOVEL, MirrorRestrict.PUBLIC).key,
+        privateKey = BookmarkShelf(ownerUid, MirrorContentType.NOVEL, MirrorRestrict.PRIVATE).key,
+    )
+
+    @Query(
+        "SELECT DISTINCT seriesId, targetId FROM bookmark_mirror_table " +
+            "WHERE shelfKey IN (:publicKey, :privateKey) AND seriesId > 0",
+    )
+    fun mirroredNovelSeriesWorks(publicKey: String, privateKey: String): List<MirroredSeriesWork>
+
     /** 按画师 ID 批量读取关注镜像行，供自定义画师文件夹水合完整 3 作品预览。 */
     @Query(
         "SELECT * FROM bookmark_mirror_table " +
@@ -367,6 +379,9 @@ interface BookmarkMirrorDao {
 
 /** 年份 facet 投影。 */
 data class BookmarkYearFacet(val year: Int, val hitCount: Int)
+
+/** 收藏镜像中归属系列的作品轻量投影（不读 payloadJson）。 */
+data class MirroredSeriesWork(val seriesId: Long, val targetId: Long)
 
 /** 作品 ID 与页数的轻量投影。 */
 data class BookmarkTargetPageCount(val targetId: Long, val pageCount: Int)

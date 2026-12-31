@@ -254,6 +254,11 @@ public class Shaft extends Application implements ServicesProvider, androidx.wor
     @Override
     protected void attachBaseContext(Context base) {
         try {
+            ceui.pixiv.transfer.FullMigrationArchive.applyStagedIfPresent(base);
+        } catch (Throwable ignored) {
+            // 迁移应用失败不阻塞正常启动。
+        }
+        try {
             prefetchPreferences(base);
         } catch (Throwable ignored) {
             // onCreate 里有 null 兜底，纯预热失败不该影响启动。

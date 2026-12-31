@@ -464,6 +464,47 @@ public class FragmentSettingsData extends SettingsPageFragment<FragmentSettingsD
             final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
             final java.util.concurrent.atomic.AtomicBoolean restoreDone = new java.util.concurrent.atomic.AtomicBoolean(false);
             new Thread(() -> {
+                if (ceui.pixiv.transfer.FullMigrationArchive.isZipArchive(appContext, uri)) {
+                    ceui.pixiv.transfer.FullMigrationArchive.StageResult staged = null;
+                    try {
+                        staged = ceui.pixiv.transfer.FullMigrationArchive.stageZip(appContext, uri);
+                    } catch (Throwable t) {
+                        t.printStackTrace();
+                    } finally {
+                        restoreDone.set(true);
+                        final ceui.pixiv.transfer.FullMigrationArchive.StageResult finalStaged = staged;
+                        main.post(() -> {
+                            endBackupRestoreLoading();
+                            if (!isAdded()) {
+                                return;
+                            }
+                            if (finalStaged != null && getActivity() != null &&
+                                    !getActivity().isFinishing() && !getActivity().isDestroyed()) {
+                                String msg = "已校验并暂存完整迁移包：\n"
+                                        + "数据库：" + (finalStaged.getHasDatabase() ? "是" : "否") + "\n"
+                                        + "PNR/阅读锚点文件：" + finalStaged.getPnrFileCount() + " 个\n"
+                                        + "MMKV 偏好/阅读进度：" + finalStaged.getMmkvFileCount() + " 个\n"
+                                        + "设置与账号文件：" + (finalStaged.getHasPrefs() ? "是" : "否") + "\n\n"
+                                        + "点击确认后 App 将关闭，重新打开即可自动完成迁移。";
+                                new WitDialog.MessageDialogBuilder(getActivity())
+                                        .setCancelable(false)
+                                        .setCanceledOnTouchOutside(false)
+                                        .setTitle("准备完成迁移")
+                                        .setMessage(msg)
+                                        .addAction(0, R.string.sure, WitDialogAction.ACTION_PROP_POSITIVE, (dialog, index) -> {
+                                            dialog.dismiss();
+                                            getActivity().finishAffinity();
+                                            android.os.Process.killProcess(android.os.Process.myPid());
+                                        })
+                                        .create()
+                                        .show();
+                            } else {
+                                Common.showToast(getString(R.string.restore_failed));
+                            }
+                        });
+                    }
+                    return;
+                }
                 BackupEntity restored = null;
                 try (java.io.InputStream inputStream = appContext.getContentResolver().openInputStream(uri)) {
                     if (inputStream != null) {

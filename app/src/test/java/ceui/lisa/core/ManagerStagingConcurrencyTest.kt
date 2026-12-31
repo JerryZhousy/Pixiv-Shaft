@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.room.Room
+import ceui.lisa.BuildConfig
 import ceui.lisa.activities.Shaft
 import ceui.lisa.database.AppDatabase
 import ceui.lisa.download.DownloadFileFactory
@@ -19,11 +20,13 @@ import ceui.pixiv.download.backend.StorageBackend
 import ceui.pixiv.download.config.DownloadItems
 import ceui.pixiv.download.config.OverwritePolicy
 import ceui.pixiv.download.model.RelativePath
+import ceui.pixiv.download.toast.DownloadToastKind
 import com.google.gson.Gson
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileNotFoundException
+import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -170,6 +173,11 @@ class ManagerStagingConcurrencyTest {
         val items = (0 until count).map { i ->
             newItem(id = 2000L + i, page = i, url = "https://example.test/batch/2000_p$i.png")
         }
+        val previous = manager.completedPages
+        val previousBatch = manager.completedBatchPages
+        // TestApplication 跳过了 Toaster 初始化。仅关闭完成提示，保留普通下载的计数路径。
+        Shaft.sSettings.mutedDownloadToasts = linkedSetOf(DownloadToastKind.DOWNLOAD_DONE.name)
+        items.first().isSilent = false
         val commitLock = Any()
         val insertsDuringFetch = AtomicInteger(0)
         val allEnteredFetch = CountDownLatch(count)
@@ -237,6 +245,8 @@ class ManagerStagingConcurrencyTest {
         awaitAllHandlesFinished()
 
         assertEquals("all $count staged workers must overlap during fetch", count, maxConcurrentFetches.get())
+        assertEquals("batch pages are already counted by their queue row", previous + 1, manager.completedPages)
+        assertEquals(previousBatch + count - 1, manager.completedBatchPages)
         assertEquals("factory.insert() must be deferred until commit", 0, insertsDuringFetch.get())
         items.forEachIndexed { i, item ->
             assertEquals("item $i should succeed", DownloadItem.DownloadState.SUCCESS, item.state)
@@ -247,6 +257,117 @@ class ManagerStagingConcurrencyTest {
         }
         val leftover = stageDir().listFiles()?.toList().orEmpty()
         assertTrue("stageDir must be empty after publish, found $leftover", leftover.isEmpty())
+    }
+
+    @Test
+    fun `only dispatchable waiting pages retain foreground work during a slow handoff`() {
+        val first = newItem(1500L, 0, "https://example.test/first.png")
+        val next = newItem(1500L, 1, "https://example.test/next.png").apply {
+            state = DownloadItem.DownloadState.INIT
+        }
+        manager.content.add(next)
+        assertFalse(manager.hasForegroundWork())
+        assertTrue(manager.foregroundPages().isEmpty())
+        manager.content.add(first)
+        Shaft.sSettings.maxConcurrentDownloads = 1
+        manager.triggerPump()
+        assertEquals(listOf(next, first), manager.foregroundPages())
+        manager.content.remove(first)
+        assertTrue(manager.hasForegroundWork())
+        assertEquals(listOf(next), manager.foregroundPages())
+        manager.parkForNetwork()
+        assertFalse(manager.hasForegroundWork())
+        assertTrue(manager.foregroundPages().isEmpty())
+        assertEquals(DownloadItem.DownloadState.INIT, next.state)
+        next.isPaused = true
+        manager.triggerPump()
+        assertFalse(manager.hasForegroundWork())
+    }
+
+    @Test
+    fun `pausing before preparation returns invalidates the old dispatch even after an immediate resume`() {
+        val item = newItem(1500L, 0, "https://example.test/prepare.png")
+        manager.content.add(item)
+        val callbacks = mutableListOf<String>()
+        val original = manager.PendingDispatch(item)
+        original.post { callbacks += "before pause" }
+        manager.stopAll()
+        assertFalse(manager.isRunningHandle(item.uuid))
+        assertFalse(manager.hasForegroundWork())
+
+        item.isPaused = false
+        val resumed = manager.PendingDispatch(item)
+        original.post { callbacks += "late result" }
+        resumed.post { callbacks += "resumed" }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("resumed"), callbacks)
+        assertTrue(manager.isRunningHandle(item.uuid))
+
+        manager.parkForNetwork()
+        resumed.post { callbacks += "after network loss" }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("resumed"), callbacks)
+        assertFalse(manager.isRunningHandle(item.uuid))
+        assertEquals(DownloadItem.DownloadState.INIT, item.state)
+    }
+
+    @Test
+    fun `TCP abort retries once from the validated checkpoint only on github`() {
+        val bytes = validPngBytes("abort")
+        val split = bytes.size / 2
+        val url = "https://example.test/abort_p0.png"
+        val item = newItem(id = 1500L, page = 0, url = url)
+        val backend = FakeBackend(temp.newFile(), contentScheme = true)
+        val dir = stageDir().apply { mkdirs() }
+        val key = StageStore.keyForUrl(url)
+        StageStore.partFile(dir, key).writeBytes(bytes.copyOf(split))
+        StageStore.writeManifest(StageStore.metaFile(dir, key), StageStore.buildManifest(url, "\"v1\"", null, bytes.size.toLong()))
+        val requests = CopyOnWriteArrayList<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            if (requests.size == 1) throw SocketException("Software caused connection abort")
+            response(
+                request,
+                206,
+                bytes.copyOfRange(split, bytes.size).toResponseBody(),
+                contentRange = "bytes $split-${bytes.lastIndex}/${bytes.size}",
+                etag = "\"v1\"",
+            )
+        }.build()
+        ReflectionHelpers.setField(manager, "mDownloadOkHttpClient", client)
+        manager.startDownloadChain(context, item, android10Factory(item, backend), null, url, 0L, true)
+        awaitAllHandlesFinished()
+
+        assertEquals(if (BuildConfig.IS_LITE) 1 else 2, requests.size)
+        for (request in requests) {
+            assertEquals("bytes=$split-", request.header("Range"))
+            assertEquals("\"v1\"", request.header("If-Range"))
+        }
+        if (BuildConfig.IS_LITE) {
+            assertEquals(DownloadItem.DownloadState.FAILED, item.state)
+        } else {
+            assertEquals(DownloadItem.DownloadState.SUCCESS, item.state)
+            assertArrayEquals(bytes, backend.file.readBytes())
+            assertEquals(1, backend.finishes.get())
+        }
+    }
+
+    @Test
+    fun `persistent TCP abort stops after one reconnect`() {
+        val item = newItem(id = 1501L, page = 0, url = "https://example.test/broken_p0.png")
+        val backend = FakeBackend(temp.newFile(), contentScheme = true)
+        val calls = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor {
+            calls.incrementAndGet()
+            throw SocketException("Software caused connection abort")
+        }.build()
+        ReflectionHelpers.setField(manager, "mDownloadOkHttpClient", client)
+        manager.startDownloadChain(context, item, android10Factory(item, backend), null, item.url, 0L, true)
+        awaitAllHandlesFinished()
+        assertEquals(if (BuildConfig.IS_LITE) 1 else 2, calls.get())
+        assertEquals(DownloadItem.DownloadState.FAILED, item.state)
+        assertEquals(0, backend.opens.get())
     }
 
     // ---------- runStagedTransfer：本地缓存命中覆写旧 partial + 删旧 manifest ----------

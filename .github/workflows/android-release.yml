@@ -149,9 +149,12 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf app/build/outputs/apk
+          # Raise Kotlin daemon heap above gradle.properties (3g) for large githubRelease FIR compilation on 16GB CI runners.
           ./gradlew :app:assembleGithubRelease \
             -PSHAFT_BUILD_NUMBER="$build_number" \
             -PSHAFT_COMMIT_HASH="$commit_hash" \
+            -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
             --stacktrace
 
       - name: Rename APK and compute checksums

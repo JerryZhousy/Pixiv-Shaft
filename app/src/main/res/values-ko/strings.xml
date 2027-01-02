@@ -3753,6 +3753,8 @@
     <string name="show_followed_author_badge_setting">팔로우한 작가 작품 강조 표시</string>
     <string name="show_followed_author_badge_desc">작품 목록에서 팔로우한 작가의 작품에「팔로우 중」배지와 강조 테두리를 표시합니다</string>
     <string name="illust_badge_followed">팔로우 중</string>
+    <string name="novel_badge_series_bookmarked">시리즈 북마크</string>
+    <string name="novel_badge_series_bookmarked_count">시리즈 북마크 %d</string>
     <string name="illust_badge_downloaded">다운로드됨</string>
     <string name="illust_badge_partially_downloaded">일부 저장</string>
     <string name="bookmark_chip_download_any">다운로드 상태</string>

@@ -3753,6 +3753,8 @@
     <string name="show_followed_author_badge_setting">標記已關注繪師的作品</string>
     <string name="show_followed_author_badge_desc">在作品列表中為已關注繪師的作品顯示「已關注」標籤與醒目邊框</string>
     <string name="illust_badge_followed">已關注</string>
+    <string name="novel_badge_series_bookmarked">系列已藏</string>
+    <string name="novel_badge_series_bookmarked_count">系列已藏 %d</string>
     <string name="illust_badge_downloaded">已下載</string>
     <string name="illust_badge_partially_downloaded">部分下載</string>
     <string name="bookmark_chip_download_any">下載狀態</string>

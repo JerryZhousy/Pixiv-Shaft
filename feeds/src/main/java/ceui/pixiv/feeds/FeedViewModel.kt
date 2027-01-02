@@ -287,6 +287,7 @@ class FeedViewModel<Cursor : Any>(
         // 调度器无关，两层守卫叠加后重入在任何调度器下都安全。
         if (appendJob?.isActive == true) return
         appendJob = viewModelScope.launch {
+            val currentJob = coroutineContext[Job]
             _uiState.update { it.copy(append = LoadState.Loading) }
             try {
                 val policy = source.pagingPolicy()
@@ -337,11 +338,13 @@ class FeedViewModel<Cursor : Any>(
                     }
                     cursor = next
                 }
+                if (appendJob === currentJob) appendJob = null
                 _uiState.update { it.copy(append = LoadState.Idle) }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Throwable) {
                 Timber.e(ex)
+                if (appendJob === currentJob) appendJob = null
                 _uiState.update { it.copy(append = LoadState.Error(ex)) }
             }
         }

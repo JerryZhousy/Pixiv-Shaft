@@ -474,22 +474,21 @@ abstract class NovelFeedFragment(
             }
             return
         }
-        val boundaryNow = findCrossedTimestampBoundary(state.items, anchorTimeMs)
-        if (boundaryNow != null) {
-            jumpToBoundaryFallback(boundaryNow, anchorTimeMs, beforeScroll)
-            return
-        }
-        if (state.reachedEnd) {
-            val fallback = findNearestBoundaryNovel(state.items, anchorTimeMs)
-            if (fallback != null) {
-                jumpToBoundaryFallback(fallback, anchorTimeMs, beforeScroll)
-            } else {
-                Common.showToast(R.string.following_jump_last_viewed_not_found)
+        if (state.refresh !is LoadState.Loading) {
+            val boundaryNow = findCrossedTimestampBoundary(state.items, anchorTimeMs)
+            if (boundaryNow != null) {
+                jumpToBoundaryFallback(boundaryNow, anchorTimeMs, beforeScroll)
+                return
             }
-            return
-        }
-        if (state.refresh is LoadState.Loading) {
-            return
+            if (state.reachedEnd) {
+                val fallback = findNearestBoundaryNovel(state.items, anchorTimeMs)
+                if (fallback != null) {
+                    jumpToBoundaryFallback(fallback, anchorTimeMs, beforeScroll)
+                } else {
+                    Common.showToast(R.string.following_jump_last_viewed_not_found)
+                }
+                return
+            }
         }
         startJumpSearch(targetId, anchorTimeMs, beforeScroll)
     }

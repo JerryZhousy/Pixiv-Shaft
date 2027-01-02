@@ -3,7 +3,9 @@ package ceui.pixiv.feeds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -1197,5 +1199,33 @@ class FeedViewModelTest {
         dispatcher.scheduler.runCurrent()
         assertEquals(2, source.loadCount)
         assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `loadMore invoked synchronously when uiState emits idle chains the next page`() = runTest {
+        val unconfined = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(unconfined)
+        try {
+            val source = PolicySource(onePerPage(4), noThrottle)
+            val vm = FeedViewModel(source, clock = { testScheduler.currentTime })
+            var chainedCalls = 0
+            val collectorJob = launch(unconfined) {
+                vm.uiState.collect { state ->
+                    if (!state.hasLoadedOnce || state.refresh is LoadState.Loading) return@collect
+                    if (state.append is LoadState.Idle && !state.reachedEnd) {
+                        chainedCalls++
+                        vm.loadMore()
+                    }
+                }
+            }
+            advanceUntilIdle()
+            collectorJob.cancel()
+            assertEquals(3, chainedCalls)
+            assertEquals(4, source.loadCount)
+            assertTrue(vm.uiState.value.reachedEnd)
+            assertEquals(4, vm.uiState.value.items.size)
+        } finally {
+            Dispatchers.setMain(dispatcher)
+        }
     }
 }

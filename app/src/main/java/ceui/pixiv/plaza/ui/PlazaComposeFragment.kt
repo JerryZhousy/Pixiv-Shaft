@@ -406,8 +406,11 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
                     2000,
                 )
             counter.setTextColor(
-                if (model.text.codePointCount(0, model.text.length) > 2000) ctx.color(R.color.v3_danger)
-                else ctx.color(R.color.v3_text_2)
+                if (model.text.codePointCount(0, model.text.length) > 2000) {
+                    ctx.color(R.color.v3_danger)
+                } else {
+                    ctx.color(R.color.v3_text_2)
+                }
             )
             error.text =
                 when {

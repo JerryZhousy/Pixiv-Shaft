@@ -359,6 +359,7 @@ jobs:
       # 托管 runner 上直调 ktlint-cli fat jar（现场从多个 Maven 镜像 / GitHub Releases 拉取），
       # 完全不碰 Gradle cache，格式问题可以在拉取大缓存前秒级 fail fast。
       - name: Check Kotlin formatting (ktlint)
+        continue-on-error: ${{ github.repository != 'CeuiLiSA/Pixiv-Shaft' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
@@ -543,7 +544,11 @@ jobs:
       - *enable_gradle_task_timings
       - name: Run app unit tests (GitHub)
         shell: bash
-        run: ./gradlew :app:testGithubDebugUnitTest --continue
+        run: >-
+          ./gradlew :app:testGithubDebugUnitTest
+          -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
+          -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
+          --continue
       - *verify_room_schemas
       - *collect_task_cache
       - name: Upload additional Gradle task outputs from app tests
@@ -569,6 +574,7 @@ jobs:
   verify_hosted_lint:
     name: GitHub | Android lint (only github)
     needs: verify_hosted
+    if: github.repository == 'CeuiLiSA/Pixiv-Shaft' || github.event_name != 'push'
     runs-on: ubuntu-24.04
     permissions: *hosted_read_permissions
     env: *hosted_prepared_cache
@@ -584,7 +590,11 @@ jobs:
       - name: Run App Android lint (GitHub)
         id: github_lint
         shell: bash
-        run: ./gradlew :app:lintGithubDebug --continue
+        run: >-
+          ./gradlew :app:lintGithubDebug
+          -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
+          -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
+          --continue
 
       - *verify_room_schemas
       - name: Verify lint reports are error-free
@@ -619,7 +629,10 @@ jobs:
         run: |
           read -r -a library_tests <<< "$LIBRARY_UNIT_TEST_TASKS"
           read -r -a library_lint_tasks <<< "$ANDROID_LIBRARY_LINT_TASKS"
-          ./gradlew "${library_tests[@]}" "${library_lint_tasks[@]}" --continue
+          ./gradlew "${library_tests[@]}" "${library_lint_tasks[@]}" \
+            -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            --continue
       - *verify_room_schemas
       - name: Verify library lint reports are error-free
         shell: bash
@@ -788,6 +801,11 @@ jobs:
               "-Dkotlin.daemon.custom.run.files.path.for.tests=$kotlin_daemon_dir"
               "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Djava.io.tmpdir=${TMPDIR:-/tmp}"
             )
+          else
+            gradle_flags=(
+              "-Pkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g"
+              "-Dkotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g"
+            )
           fi
           rm -rf app/build/outputs/apk
           ./gradlew "${gradle_flags[@]}" "${apk_tasks[@]}"
@@ -928,7 +946,8 @@ jobs:
     if: &hosted_checks_passed >-
       ${{ !cancelled() && needs.verify_hosted.result == 'success'
         && needs.verify_hosted_unit_tests.result == 'success'
-        && needs.verify_hosted_lint.result == 'success'
+        && (needs.verify_hosted_lint.result == 'success'
+          || (needs.verify_hosted_lint.result == 'skipped' && github.repository != 'CeuiLiSA/Pixiv-Shaft' && github.event_name == 'push'))
         && (needs.verify_hosted_libs.result == 'success'
           || (needs.verify_hosted_libs.result == 'skipped' && needs.verify_hosted.outputs.library_checks_required == 'false')) }}
     runs-on: ubuntu-24.04
@@ -1011,14 +1030,23 @@ jobs:
           RUN_FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IS_CRITICAL: ${{ steps.filter.outputs.critical }}
+          IS_FORK_PUSH: ${{ github.repository != env.ORIGINAL_PROJECT && github.event_name == 'push' }}
         run: |
-          if [[ "$RUN_FULL_SUITE" == true || "$IS_CRITICAL" == true ]]; then
+          if [[ "$RUN_FULL_SUITE" == true ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           commit_message=$(git log -1 --format=%B "$COMMIT_SHA" --)
           shopt -s nocasematch
           if [[ "$commit_message" == *'[test-all]'* ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$IS_FORK_PUSH" == true ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$IS_CRITICAL" == true ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           fi
 

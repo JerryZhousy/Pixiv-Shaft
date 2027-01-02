@@ -135,6 +135,12 @@ internal fun NovelFeedFragment.showNovelCardMenu(
             }
         }
         if (ceui.pixiv.pnr.PnrFeedbackHelper.isActive(requireContext())) {
+            item(getString(R.string.pnr_explain_menu_entry), R.drawable.ic_v3_info_outline_24) {
+                val appCtx = requireContext().applicationContext
+                val src = ceui.pixiv.pnr.PnrStore.getNovelSource(appCtx, novel.id)
+                    ?: ceui.pixiv.pnr.PnrSources.RECOMMENDED
+                ceui.pixiv.pnr.PnrFeedbackHelper.showExplain(this@showNovelCardMenu, novel, src)
+            }
             item(getString(R.string.pnr_rate_menu_entry), R.drawable.ic_favorite_black_24dp) {
                 ceui.pixiv.pnr.PnrFeedbackHelper.showRatingMenu(this@showNovelCardMenu, novel) { verdict ->
                     onPnrFeedbackApplied(novel.id, verdict)

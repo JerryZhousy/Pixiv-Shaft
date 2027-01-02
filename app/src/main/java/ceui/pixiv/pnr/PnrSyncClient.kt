@@ -1,11 +1,13 @@
 package ceui.pixiv.pnr
 
+import com.google.gson.Gson
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import timber.log.Timber
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -25,6 +27,8 @@ data class PnrPushResult(
     val received: Int,
     val applied: Int,
     val doneIds: Set<String>,
+    val succeededIds: Set<String> = doneIds,
+    val errors: List<String> = emptyList(),
 )
 
 data class PnrRemoteCandidate(
@@ -37,6 +41,7 @@ data class PnrRemoteState(
     val marks: Map<Long, String>,
     val labeledIds: List<Long>,
     val blockedTags: List<String>,
+    val hasBlockedTags: Boolean = true,
 )
 
 data class PnrRetrainStatus(
@@ -58,6 +63,7 @@ class PnrHttpException(
 object PnrSyncClient {
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val gson: Gson by lazy { Gson() }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -185,10 +191,29 @@ object PnrSyncClient {
             val obj = JSONObject(body)
             val results = obj.optJSONArray("results") ?: JSONArray()
             val done = HashSet<String>(results.length())
+            val succeeded = HashSet<String>(results.length())
+            val errors = ArrayList<String>()
             for (i in 0 until results.length()) {
                 val r = results.optJSONObject(i) ?: continue
                 val id = r.optString("id")
-                if (id.isNotEmpty() && (r.optBoolean("ok", false) || r.optBoolean("permanent", false))) {
+                val ok = r.optBoolean("ok", false)
+                val permanent = r.optBoolean("permanent", false)
+                if (!ok) {
+                    val err = r.optString("error").trim()
+                    if (err.isNotEmpty()) {
+                        errors.add(if (id.isNotEmpty()) "$id: $err" else err)
+                        Timber.tag("PNR").w(
+                            "pushOps item failed id=%s permanent=%s error=%s",
+                            id,
+                            permanent,
+                            err,
+                        )
+                    }
+                }
+                if (id.isNotEmpty() && ok) {
+                    succeeded.add(id)
+                }
+                if (id.isNotEmpty() && (ok || permanent)) {
                     done.add(id)
                 }
             }
@@ -196,6 +221,8 @@ object PnrSyncClient {
                 received = obj.optInt("received", ops.size),
                 applied = obj.optInt("applied", 0),
                 doneIds = done,
+                succeededIds = succeeded,
+                errors = errors,
             )
         }
     }
@@ -232,7 +259,6 @@ object PnrSyncClient {
             }
             val obj = JSONObject(body)
             val arr = obj.optJSONArray("items") ?: return emptyList()
-            val gson = com.google.gson.Gson()
             val out = ArrayList<PnrRemoteCandidate>(arr.length())
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
@@ -289,6 +315,7 @@ object PnrSyncClient {
                     if (id > 0L) labeledIds.add(id)
                 }
             }
+            val hasBlockedTags = obj.has("blocked_tags") && !obj.isNull("blocked_tags")
             val blkArr = obj.optJSONArray("blocked_tags")
             val blocked = ArrayList<String>(blkArr?.length() ?: 0)
             if (blkArr != null) {
@@ -297,7 +324,12 @@ object PnrSyncClient {
                     if (t.isNotEmpty()) blocked.add(t)
                 }
             }
-            return PnrRemoteState(marks = marks, labeledIds = labeledIds, blockedTags = blocked)
+            return PnrRemoteState(
+                marks = marks,
+                labeledIds = labeledIds,
+                blockedTags = blocked,
+                hasBlockedTags = hasBlockedTags && blkArr != null,
+            )
         }
     }
 

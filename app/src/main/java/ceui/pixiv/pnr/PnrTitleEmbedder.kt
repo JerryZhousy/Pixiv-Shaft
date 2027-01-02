@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.BufferedInputStream
@@ -16,6 +18,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.LongBuffer
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -200,6 +203,7 @@ object PnrTitleEmbedder {
 
     private val lock = Any()
     private val cacheLock = Any()
+    private val diskWriteLock = Any()
     private val cache = LruCache<String, FloatArray>(1024)
     private val diskIndex = LinkedHashMap<String, FloatArray>(256, 0.75f, true)
 
@@ -245,25 +249,69 @@ object PnrTitleEmbedder {
                 if (spec.vocabSha256.isNotEmpty() &&
                     meta.optString("vocab_sha256") != spec.vocabSha256
                 ) return false
+                val metaModel = meta.optString("model", "").trim()
+                if (spec.model.isNotEmpty() && metaModel.isNotEmpty() && metaModel != spec.model) {
+                    return false
+                }
+                val metaDim = meta.optInt("dim", 0)
+                if (spec.dim > 0 && metaDim > 0 && metaDim != spec.dim) {
+                    return false
+                }
+                if (spec.modelSha256.isEmpty() && spec.model.isNotEmpty() && metaModel.isEmpty()) {
+                    return false
+                }
+                if (spec.modelSha256.isEmpty() && spec.dim > 0 && metaDim <= 0) {
+                    return false
+                }
+                if (spec.model.isNotEmpty() && metaModel.isEmpty() ||
+                    spec.dim > 0 && metaDim <= 0
+                ) {
+                    writeMeta(
+                        context,
+                        meta.optString("model_sha256"),
+                        meta.optString("vocab_sha256"),
+                        model = spec.model,
+                        dim = spec.dim,
+                    )
+                }
                 return true
             }
         }
-        // meta.json 缺失时现场核对一次 sha256 并补写
+        // meta.json 缺失时现场核对一次 sha256 并补写（含 model 与 dim）
         val mSha = sha256File(mp)
         val vSha = sha256File(vp)
         if (spec.modelSha256.isNotEmpty() && mSha != spec.modelSha256) return false
         if (spec.vocabSha256.isNotEmpty() && vSha != spec.vocabSha256) return false
-        writeMeta(context, mSha, vSha)
+        writeMeta(context, mSha, vSha, model = spec.model, dim = spec.dim)
         return true
     }
 
-    fun writeMeta(context: Context, modelSha256: String, vocabSha256: String) {
+    @JvmOverloads
+    fun writeMeta(
+        context: Context,
+        modelSha256: String,
+        vocabSha256: String,
+        model: String = "",
+        dim: Int = 0,
+    ) {
         val obj = JSONObject().apply {
             put("model_sha256", modelSha256)
             put("vocab_sha256", vocabSha256)
+            if (model.isNotEmpty()) put("model", model)
+            if (dim > 0) put("dim", dim)
         }
-        runCatching {
-            metaFile(context).writeText(obj.toString(), Charsets.UTF_8)
+        synchronized(diskWriteLock) {
+            runCatching {
+                val target = metaFile(context)
+                val parent = target.parentFile ?: return@runCatching
+                if (!parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${target.name}.tmp")
+                tmp.writeText(obj.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(obj.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
         }
     }
 
@@ -340,28 +388,30 @@ object PnrTitleEmbedder {
         }
         if (snapshot.isEmpty()) return
         val target = embCacheFile(context)
-        val tmp = File(target.parentFile ?: return, "${target.name}.tmp")
-        runCatching {
-            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 32768)).use { dos ->
-                dos.writeInt(EMB_CACHE_MAGIC)
-                dos.writeInt(EMB_CACHE_VERSION)
-                dos.writeUTF(tag)
-                dos.writeInt(dim)
-                dos.writeInt(snapshot.size)
-                for ((k, vec) in snapshot) {
-                    dos.writeUTF(k)
-                    for (d in 0 until dim) {
-                        dos.writeFloat(if (d < vec.size) vec[d] else 0f)
+        synchronized(diskWriteLock) {
+            val tmp = File(target.parentFile ?: return, "${target.name}.tmp")
+            runCatching {
+                DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 32768)).use { dos ->
+                    dos.writeInt(EMB_CACHE_MAGIC)
+                    dos.writeInt(EMB_CACHE_VERSION)
+                    dos.writeUTF(tag)
+                    dos.writeInt(dim)
+                    dos.writeInt(snapshot.size)
+                    for ((k, vec) in snapshot) {
+                        dos.writeUTF(k)
+                        for (d in 0 until dim) {
+                            dos.writeFloat(if (d < vec.size) vec[d] else 0f)
+                        }
                     }
                 }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure {
+                runCatching { tmp.delete() }
+                Timber.tag("PNR").d("Save title emb disk cache skipped: %s", it.message)
             }
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
-        }.onFailure {
-            runCatching { tmp.delete() }
-            Timber.tag("PNR").d("Save title emb disk cache skipped: %s", it.message)
         }
     }
 
@@ -419,8 +469,46 @@ object PnrTitleEmbedder {
         titles: List<String>,
         maxLen: Int = BertWordPieceTokenizer.DEFAULT_MAX_LEN,
         dim: Int = DEFAULT_DIM,
+    ): Map<String, FloatArray> = embedBatchInternal(
+        context = context,
+        titles = titles,
+        maxLen = maxLen,
+        dim = dim,
+        ensureActive = {
+            if (Thread.currentThread().isInterrupted) {
+                throw CancellationException("Title embedding interrupted")
+            }
+        },
+    )
+
+    /**
+     * 支持协程取消检查的批量向量计算版本（每个 batch 与结果回填循环前调用 `coroutineContext.ensureActive()`）。
+     */
+    suspend fun embedBatchCancellable(
+        context: Context,
+        titles: List<String>,
+        maxLen: Int = BertWordPieceTokenizer.DEFAULT_MAX_LEN,
+        dim: Int = DEFAULT_DIM,
+    ): Map<String, FloatArray> {
+        val ctx = coroutineContext
+        return embedBatchInternal(
+            context = context,
+            titles = titles,
+            maxLen = maxLen,
+            dim = dim,
+            ensureActive = { ctx.ensureActive() },
+        )
+    }
+
+    private fun embedBatchInternal(
+        context: Context,
+        titles: List<String>,
+        maxLen: Int,
+        dim: Int,
+        ensureActive: () -> Unit,
     ): Map<String, FloatArray> {
         if (titles.isEmpty()) return emptyMap()
+        ensureActive()
         ensureDiskCacheLoaded(context, dim)
         val result = HashMap<String, FloatArray>(titles.size)
         val missing = ArrayList<String>()
@@ -438,6 +526,7 @@ object PnrTitleEmbedder {
         }
         if (missing.isEmpty()) return result
 
+        ensureActive()
         val loaded = ensureLoaded(context) ?: return result
         val (ortSess, tok) = loaded
         val env = OrtEnvironment.getEnvironment()
@@ -446,73 +535,78 @@ object PnrTitleEmbedder {
         val tokenized = missing.map { it to tok.encode(it, maxLen) }
             .sortedBy { it.second.size }
 
-        for (start in tokenized.indices step BATCH_SIZE) {
-            val end = min(start + BATCH_SIZE, tokenized.size)
-            val chunk = tokenized.subList(start, end)
-            val b = chunk.size
-            val seqLen = chunk.maxOf { it.second.size }
-            val inputIds = LongArray(b * seqLen) { tok.padId.toLong() }
-            val attnMask = LongArray(b * seqLen)
-            val tokenTypeIds = LongArray(b * seqLen)
-            for (r in chunk.indices) {
-                val ids = chunk[r].second
-                val base = r * seqLen
-                for (c in ids.indices) {
-                    inputIds[base + c] = ids[c].toLong()
-                    attnMask[base + c] = 1L
-                }
-            }
-            val shape = longArrayOf(b.toLong(), seqLen.toLong())
-            val tIds = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
-            val tMask = OnnxTensor.createTensor(env, LongBuffer.wrap(attnMask), shape)
-            val tTypes = OnnxTensor.createTensor(env, LongBuffer.wrap(tokenTypeIds), shape)
-            try {
-                val outputs = ortSess.run(
-                    mapOf(
-                        "input_ids" to tIds,
-                        "attention_mask" to tMask,
-                        "token_type_ids" to tTypes,
-                    )
-                )
-                outputs.use { res ->
-                    val outTensor = res[0] as OnnxTensor
-                    val outShape = outTensor.info.shape
-                    val outSeqLen = outShape[1].toInt()
-                    val outDim = min(dim, outShape[2].toInt())
-                    val buf = outTensor.floatBuffer
-                    val rowStride = outSeqLen * outShape[2].toInt()
-                    for (r in chunk.indices) {
-                        val vec = FloatArray(outDim)
-                        val offset = r * rowStride
-                        var sq = 0.0
-                        for (d in 0 until outDim) {
-                            val v = buf.get(offset + d)
-                            vec[d] = v
-                            sq += v.toDouble() * v.toDouble()
-                        }
-                        val norm = max(sqrt(sq), 1e-12)
-                        val inv = (1.0 / norm).toFloat()
-                        for (d in 0 until outDim) {
-                            vec[d] *= inv
-                        }
-                        val titleKey = chunk[r].first
-                        result[titleKey] = vec
-                        val ck = "$maxLen\u0000$titleKey"
-                        synchronized(cacheLock) {
-                            cache.put(ck, vec)
-                            diskIndex[ck] = vec
-                        }
-                        newlyComputed++
+        try {
+            for (start in tokenized.indices step BATCH_SIZE) {
+                ensureActive()
+                val end = min(start + BATCH_SIZE, tokenized.size)
+                val chunk = tokenized.subList(start, end)
+                val b = chunk.size
+                val seqLen = chunk.maxOf { it.second.size }
+                val inputIds = LongArray(b * seqLen) { tok.padId.toLong() }
+                val attnMask = LongArray(b * seqLen)
+                val tokenTypeIds = LongArray(b * seqLen)
+                for (r in chunk.indices) {
+                    val ids = chunk[r].second
+                    val base = r * seqLen
+                    for (c in ids.indices) {
+                        inputIds[base + c] = ids[c].toLong()
+                        attnMask[base + c] = 1L
                     }
                 }
-            } finally {
-                tIds.close()
-                tMask.close()
-                tTypes.close()
+                val shape = longArrayOf(b.toLong(), seqLen.toLong())
+                val tIds = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
+                val tMask = OnnxTensor.createTensor(env, LongBuffer.wrap(attnMask), shape)
+                val tTypes = OnnxTensor.createTensor(env, LongBuffer.wrap(tokenTypeIds), shape)
+                try {
+                    val outputs = ortSess.run(
+                        mapOf(
+                            "input_ids" to tIds,
+                            "attention_mask" to tMask,
+                            "token_type_ids" to tTypes,
+                        )
+                    )
+                    outputs.use { res ->
+                        val outTensor = res[0] as OnnxTensor
+                        val outShape = outTensor.info.shape
+                        val outSeqLen = outShape[1].toInt()
+                        val outDim = min(dim, outShape[2].toInt())
+                        val buf = outTensor.floatBuffer
+                        val rowStride = outSeqLen * outShape[2].toInt()
+                        for (r in chunk.indices) {
+                            ensureActive()
+                            val vec = FloatArray(outDim)
+                            val offset = r * rowStride
+                            var sq = 0.0
+                            for (d in 0 until outDim) {
+                                val v = buf.get(offset + d)
+                                vec[d] = v
+                                sq += v.toDouble() * v.toDouble()
+                            }
+                            val norm = max(sqrt(sq), 1e-12)
+                            val inv = (1.0 / norm).toFloat()
+                            for (d in 0 until outDim) {
+                                vec[d] *= inv
+                            }
+                            val titleKey = chunk[r].first
+                            result[titleKey] = vec
+                            val ck = "$maxLen\u0000$titleKey"
+                            synchronized(cacheLock) {
+                                cache.put(ck, vec)
+                                diskIndex[ck] = vec
+                            }
+                            newlyComputed++
+                        }
+                    }
+                } finally {
+                    tIds.close()
+                    tMask.close()
+                    tTypes.close()
+                }
             }
-        }
-        if (newlyComputed > 0) {
-            saveDiskCache(context, dim)
+        } finally {
+            if (newlyComputed > 0) {
+                saveDiskCache(context, dim)
+            }
         }
         return result
     }

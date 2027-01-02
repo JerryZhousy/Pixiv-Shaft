@@ -550,6 +550,7 @@ class NovelReaderV3Fragment : Fragment(R.layout.fragment_novel_reader_v3),
     private var pnrMaxProgress: Float = 0f
 
     private fun flushPnrReadProgress() {
+        if (pnrMaxProgress <= 0f) return
         val ctx = context ?: return
         val novel = pnrTrackedNovel ?: return
         if (isLocalSource || !ceui.pixiv.pnr.PnrFeedbackHelper.isActive(ctx)) return

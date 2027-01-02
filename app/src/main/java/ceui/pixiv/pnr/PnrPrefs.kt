@@ -80,9 +80,6 @@ object PnrPrefs {
     private val storeOrNull: MMKV?
         get() = if (MMKV.getRootDir().isNullOrEmpty()) null else MMKV.mmkvWithID(MMKV_ID)
 
-    private val store: MMKV
-        get() = MMKV.mmkvWithID(MMKV_ID)
-
     fun load(): PnrConfig = PnrConfig(
         enabled = storeOrNull?.decodeBool(KEY_ENABLED, false) ?: false,
         serverUrls = storeOrNull?.decodeString(KEY_SERVER_URLS).orEmpty(),
@@ -91,59 +88,70 @@ object PnrPrefs {
     )
 
     fun save(config: PnrConfig) {
-        store.encode(KEY_ENABLED, config.enabled)
-        store.encode(KEY_SERVER_URLS, config.serverUrls.trim())
-        store.encode(KEY_AUTO_SYNC, config.autoSync)
+        val s = storeOrNull ?: run {
+            Timber.w("PNR MMKV not initialized; skipping save")
+            return
+        }
+        s.encode(KEY_ENABLED, config.enabled)
+        s.encode(KEY_SERVER_URLS, config.serverUrls.trim())
+        s.encode(KEY_AUTO_SYNC, config.autoSync)
         if (config.password.isEmpty()) {
-            store.removeValueForKey(KEY_PASSWORD)
+            s.removeValueForKey(KEY_PASSWORD)
         } else {
-            store.encode(KEY_PASSWORD, encrypt(config.password))
+            val encrypted = encrypt(config.password)
+            if (encrypted != null) {
+                s.encode(KEY_PASSWORD, encrypted)
+            } else {
+                Timber.w("PNR password encryption failed; keeping previous stored password")
+            }
         }
     }
 
     var enabled: Boolean
         get() = storeOrNull?.decodeBool(KEY_ENABLED, false) ?: false
         set(value) {
-            store.encode(KEY_ENABLED, value)
+            storeOrNull?.encode(KEY_ENABLED, value)
         }
 
     var autoSync: Boolean
-        get() = store.decodeBool(KEY_AUTO_SYNC, true)
+        get() = storeOrNull?.decodeBool(KEY_AUTO_SYNC, true) ?: true
         set(value) {
-            store.encode(KEY_AUTO_SYNC, value)
+            storeOrNull?.encode(KEY_AUTO_SYNC, value)
         }
 
     var weightsRevision: String
-        get() = store.decodeString(KEY_WEIGHTS_REVISION).orEmpty()
+        get() = storeOrNull?.decodeString(KEY_WEIGHTS_REVISION).orEmpty()
         set(value) {
-            store.encode(KEY_WEIGHTS_REVISION, value)
+            storeOrNull?.encode(KEY_WEIGHTS_REVISION, value)
         }
 
     var modelTrainedAt: String
-        get() = store.decodeString(KEY_MODEL_TRAINED_AT).orEmpty()
+        get() = storeOrNull?.decodeString(KEY_MODEL_TRAINED_AT).orEmpty()
         set(value) {
-            store.encode(KEY_MODEL_TRAINED_AT, value)
+            storeOrNull?.encode(KEY_MODEL_TRAINED_AT, value)
         }
 
     var weightsUpdatedAt: Long
-        get() = store.decodeLong(KEY_WEIGHTS_UPDATED_AT, 0L)
+        get() = storeOrNull?.decodeLong(KEY_WEIGHTS_UPDATED_AT, 0L) ?: 0L
         set(value) {
-            store.encode(KEY_WEIGHTS_UPDATED_AT, value)
+            storeOrNull?.encode(KEY_WEIGHTS_UPDATED_AT, value)
         }
 
     fun recordSync(sync: PnrLastSync) {
-        store.encode(KEY_LAST_SYNC_TIME, sync.timeMs)
-        store.encode(KEY_LAST_SYNC_SUCCESS, sync.success)
-        store.encode(KEY_LAST_SYNC_MSG, sync.message)
+        val s = storeOrNull ?: return
+        s.encode(KEY_LAST_SYNC_TIME, sync.timeMs)
+        s.encode(KEY_LAST_SYNC_SUCCESS, sync.success)
+        s.encode(KEY_LAST_SYNC_MSG, sync.message)
     }
 
     fun lastSync(): PnrLastSync? {
-        val t = store.decodeLong(KEY_LAST_SYNC_TIME, 0L)
+        val s = storeOrNull ?: return null
+        val t = s.decodeLong(KEY_LAST_SYNC_TIME, 0L)
         if (t <= 0L) return null
         return PnrLastSync(
             timeMs = t,
-            success = store.decodeBool(KEY_LAST_SYNC_SUCCESS, false),
-            message = store.decodeString(KEY_LAST_SYNC_MSG).orEmpty(),
+            success = s.decodeBool(KEY_LAST_SYNC_SUCCESS, false),
+            message = s.decodeString(KEY_LAST_SYNC_MSG).orEmpty(),
         )
     }
 
@@ -165,7 +173,7 @@ object PnrPrefs {
         return kg.generateKey()
     }
 
-    private fun encrypt(plain: String): String {
+    private fun encrypt(plain: String): String? {
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -173,13 +181,13 @@ object PnrPrefs {
             val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
             "$ENVELOPE_VERSION:$iv:$ct"
         } catch (t: Throwable) {
-            Timber.w(t, "PNR password encrypt fallback failed")
-            ""
+            Timber.w(t, "PNR password encrypt failed")
+            null
         }
     }
 
     private fun decryptPassword(): String {
-        val raw = store.decodeString(KEY_PASSWORD).orEmpty()
+        val raw = storeOrNull?.decodeString(KEY_PASSWORD).orEmpty()
         if (raw.isEmpty()) return ""
         val parts = raw.split(':')
         if (parts.size != 3 || parts[0] != ENVELOPE_VERSION) return ""

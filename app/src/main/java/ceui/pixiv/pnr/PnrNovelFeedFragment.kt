@@ -91,8 +91,9 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
     private val filterState by viewModels { PnrFilterStateViewModel() }
     private var activeRecyclerView: RecyclerView? = null
     private val seenVisibleSources = HashMap<Long, String>()
+    private val seenVisibleNovels = HashMap<Long, Novel>()
     private val reportedImpressionIds = HashSet<Long>()
-    private val pendingImpressions = LinkedHashMap<Long, String>()
+    private val pendingImpressions = LinkedHashMap<Long, PnrImpressionItem>()
 
     override val feedViewModel by feedViewModels(autoLoad = false) {
         val appCtx = requireContext().applicationContext
@@ -277,6 +278,8 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
 
     override fun onDestroyView() {
         activeRecyclerView = null
+        seenVisibleSources.clear()
+        seenVisibleNovels.clear()
         super.onDestroyView()
     }
 
@@ -310,7 +313,12 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             val item = items.getOrNull(pos) as? NovelFeedItem ?: continue
             val nid = item.novel.id
             if (nid <= 0L || nid in seenVisibleSources || nid in reportedImpressionIds) continue
+            if (PnrStore.isImpressionReported(ctx, nid)) {
+                reportedImpressionIds.add(nid)
+                continue
+            }
             seenVisibleSources[nid] = PnrStore.getNovelSource(ctx, nid) ?: PnrSources.RECOMMENDED
+            seenVisibleNovels[nid] = item.novel
         }
     }
 
@@ -332,13 +340,20 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             skipIds = { nid ->
                 (keepLastClickedId != null && nid == keepLastClickedId) ||
                     PnrStore.isOpenedOrRated(ctx, nid) ||
-                    PnrStore.isHiddenByFeedback(ctx, nid)
+                    PnrStore.isHiddenByFeedback(ctx, nid) ||
+                    PnrStore.isImpressionReported(ctx, nid)
             },
         )
         for ((nid, src) in exited) {
             reportedImpressionIds.add(nid)
             seenVisibleSources.remove(nid)
-            pendingImpressions[nid] = src
+            val novel = seenVisibleNovels.remove(nid)
+                ?: (items.firstOrNull { (it as? NovelFeedItem)?.novel?.id == nid } as? NovelFeedItem)?.novel
+            pendingImpressions[nid] = PnrImpressionItem(
+                novelId = nid,
+                source = src,
+                novel = novel,
+            )
         }
         if (pendingImpressions.size >= IMPRESSION_FLUSH_BATCH) {
             flushPendingImpressions()
@@ -352,15 +367,16 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             ctx,
             PnrNovelFeedFragment::class.java.name,
         )
-        val batch = LinkedHashMap<Long, String>()
-        for ((nid, src) in pendingImpressions) {
+        val batch = ArrayList<PnrImpressionItem>(pendingImpressions.size)
+        for ((nid, item) in pendingImpressions) {
             if (keepLastClickedId != null && nid == keepLastClickedId) continue
             if (PnrStore.isOpenedOrRated(ctx, nid) || PnrStore.isHiddenByFeedback(ctx, nid)) continue
-            batch[nid] = src
+            if (PnrStore.isImpressionReported(ctx, nid)) continue
+            batch.add(item)
         }
         pendingImpressions.clear()
         if (batch.isNotEmpty()) {
-            PnrStore.enqueueImpressions(ctx, batch)
+            PnrStore.enqueueImpressionBatch(ctx, batch)
         }
     }
 
@@ -527,7 +543,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             if (entryFollowing || novel.id in followingNovelIds) return true
             val u = novel.user ?: return false
             if (u.is_followed == true) return true
-            if (u.id > 0L && ObjectPool.get<User>(u.id).value?.is_followed == true) return true
+            if (u.id > 0L && ObjectPool.current<User>(u.id)?.is_followed == true) return true
             return false
         }
 
@@ -568,7 +584,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             for (entry in uniqueMap.values) {
                 val n = entry.novel
                 val base = if (fromCache) {
-                    val pooled = ObjectPool.get<Novel>(n.id).value
+                    val pooled = ObjectPool.current<Novel>(n.id)
                     if (pooled != null) {
                         n.copy(
                             is_bookmarked = pooled.is_bookmarked ?: n.is_bookmarked,
@@ -660,8 +676,15 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             }
 
             val adaptiveQuotas = PnrSources.computeAdaptiveQuotas(PnrStore.loadChannelStats(appCtx))
-            val (_, pool) = rankEntries(scored, weights, DISPLAY_LIMIT, quotas = adaptiveQuotas)
-            val followedCount = pool.count { it.isFollowing }
+            val exploreSeed = exploreRotationSeedFor(weights.revision)
+            val (ranked, pool) = rankEntries(
+                scored,
+                weights,
+                DISPLAY_LIMIT,
+                quotas = adaptiveQuotas,
+                exploreRotationSeed = exploreSeed,
+            )
+            val followedCount = ranked.count { it.isFollowing }
 
             val scoreList = pool.map { it.result.finalScore }
             val allMixedCards = pool.map { entry ->
@@ -705,10 +728,17 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             val aucStr = weights.temporalAuc?.let { String.format(Locale.US, "AUC %.3f", it) }
                 ?: weights.modelType
             val subRes = if (fromCache) R.string.pnr_banner_cached_ready_sub else R.string.pnr_banner_ready_sub
-            val title = if (followedCount > 0) {
-                appCtx.getString(R.string.pnr_banner_ready_with_follow_title, followedCount, allMixedCards.size)
+            val displayedCount = ranked.size
+            val totalPoolCount = allMixedCards.size
+            val baseTitle = if (followedCount > 0) {
+                appCtx.getString(R.string.pnr_banner_ready_with_follow_title, followedCount, displayedCount)
             } else {
-                appCtx.getString(R.string.pnr_banner_ready_title, allMixedCards.size)
+                appCtx.getString(R.string.pnr_banner_ready_title, displayedCount)
+            }
+            val title = if (totalPoolCount > displayedCount) {
+                "$baseTitle · 候选池 $totalPoolCount 部"
+            } else {
+                baseTitle
             }
             val header = PnrStatusHeaderItem(
                 title = title,
@@ -718,7 +748,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     weights.trainedAt.ifEmpty { weights.revision },
                     pending,
                 ),
-                totalMixedCount = allMixedCards.size,
+                totalMixedCount = totalPoolCount,
                 sourceCounts = sourceCounts,
                 mixedCards = allMixedCards,
                 sourceCards = sourceCards,
@@ -736,12 +766,67 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             return Triple(header, allMixedCards, cacheEntries)
         }
 
+        private fun authorKeyOf(input: PnrNovelInput): String = when {
+            input.userId > 0L -> "id:${input.userId}"
+            input.userName.isNotEmpty() -> "name:${input.userName}"
+            else -> ""
+        }
+
+        private fun exploreRotationSeedFor(weightsRevision: String): Long {
+            val epochDay = System.currentTimeMillis() / 86_400_000L
+            return epochDay * 31L + weightsRevision.hashCode().toLong()
+        }
+
+        private fun <T> pickRotatedExplorationItems(
+            poolSortedDesc: List<T>,
+            selected: List<T>,
+            slots: Int,
+            rotationSeed: Long,
+            idOf: (T) -> Long,
+        ): List<T> {
+            val n = poolSortedDesc.size
+            if (n < 5 || slots <= 0) return emptyList()
+            val lo = maxOf(1, kotlin.math.ceil(n * 0.3).toInt())
+            val hi = maxOf(1, kotlin.math.ceil(n * 0.7).toInt())
+            val shownIds = selected.mapTo(HashSet(selected.size)) { idOf(it) }
+            val band = ArrayList<T>()
+            for ((idx, item) in poolSortedDesc.withIndex()) {
+                val rank = idx + 1
+                if (rank in lo..hi && idOf(item) !in shownIds) {
+                    band.add(item)
+                }
+            }
+            if (band.size <= slots) return band
+            val start = ((rotationSeed % band.size.toLong()) + band.size.toLong()).toInt() % band.size
+            val stride = (band.size / slots).coerceAtLeast(1)
+            val picks = ArrayList<T>(slots)
+            val pickedIndices = HashSet<Int>(slots)
+            var offset = 0
+            while (picks.size < slots && offset < band.size) {
+                val idx = (start + offset * stride) % band.size
+                if (pickedIndices.add(idx)) {
+                    picks.add(band[idx])
+                } else {
+                    for (probe in 1 until band.size) {
+                        val nextIdx = (idx + probe) % band.size
+                        if (pickedIndices.add(nextIdx)) {
+                            picks.add(band[nextIdx])
+                            break
+                        }
+                    }
+                }
+                offset++
+            }
+            return picks
+        }
+
         internal fun rankEntries(
             scored: List<PnrScoredEntry>,
             weights: PnrWeights,
             limit: Int = DISPLAY_LIMIT,
             quotas: Map<String, Int> = PnrSources.DEFAULT_QUOTAS,
             exploreSlots: Int = EXPLORE_SLOTS,
+            exploreRotationSeed: Long = 0L,
         ): Pair<List<PnrScoredEntry>, List<PnrScoredEntry>> {
             val sorted = scored.sortedByDescending { it.result.finalScore }
             // 系列续章保护：同一系列若同时有 series_recent 未读下一章，优先保留该续章而非其他通道的旧章
@@ -754,7 +839,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                 novelIdOf = { it.novel.id },
                 seriesIdOf = { it.input.seriesId },
                 seriesTitleOf = { it.input.seriesTitle },
-                authorOf = { it.input.userName },
+                authorOf = { authorKeyOf(it.input) },
             ).sortedByDescending { it.result.finalScore }
 
             val effExplore = if (deduped.size > limit && exploreSlots > 0) {
@@ -772,6 +857,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     maxPerAuthor = weights.rules.maxPerAuthor,
                     tagsOf = { it.result.contentTags.toSet() },
                     authorOf = { it.input.userName },
+                    authorIdOf = { it.input.userId },
                     scoreOf = { it.result.finalScore },
                 )
             } else {
@@ -786,7 +872,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     maxPerAuthor = weights.rules.maxPerAuthor,
                     idOf = { it.novel.id },
                     sourceOf = { it.source },
-                    authorOf = { it.input.userName },
+                    authorOf = { authorKeyOf(it.input) },
                     scoreOf = { it.result.finalScore },
                     isExploreOf = { it.isExplore },
                 )
@@ -795,10 +881,11 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
             }
 
             val ranked = if (effExplore > 0) {
-                val picks = PnrSources.pickExplorationItems(
+                val picks = pickRotatedExplorationItems(
                     poolSortedDesc = deduped,
                     selected = quotaApplied,
                     slots = effExplore,
+                    rotationSeed = exploreRotationSeed,
                     idOf = { it.novel.id },
                 ).map { it.copy(isExplore = true) }
                 PnrSources.interleaveExplorationItems(quotaApplied, picks)
@@ -813,7 +900,7 @@ class PnrNovelFeedFragment : NovelFeedFragment() {
                     tail,
                     maxRunPerAuthor = 1,
                     window = 6,
-                    authorOf = { it.input.userName },
+                    authorOf = { authorKeyOf(it.input) },
                 )
             } else {
                 tail

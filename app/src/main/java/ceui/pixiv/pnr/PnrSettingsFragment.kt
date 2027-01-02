@@ -1,5 +1,6 @@
 package ceui.pixiv.pnr
 
+import android.content.Context
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.text.method.HideReturnsTransformationMethod
@@ -23,9 +24,12 @@ import ceui.pixiv.witstudio.theme.V3Palette
 import com.hjq.toast.Toaster
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 电脑端口味推荐器同步设置页：配置局域网 `server.py` 地址、密码、拉取 `weights.json` 与回传队列。
@@ -37,20 +41,57 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     private var passwordVisible = false
     private var saved: PnrConfig = PnrConfig(false, "", "", true)
 
-    private var busy = false
+    private var syncBusy = false
         set(value) {
             field = value
-            listOf(
-                binding.pnrTestBtn,
-                binding.pnrSyncBtn,
-                binding.pnrRetrainBtn,
-                binding.pnrClearCacheBtn,
-                binding.pnrManageBlockedBtn,
-                binding.pnrAddBlockedBtn,
-            ).forEach {
-                it.isEnabled = !value
-            }
+            refreshActionButtons()
         }
+
+    private var retraining = false
+        set(value) {
+            field = value
+            refreshActionButtons()
+        }
+
+    private var statusJob: Job? = null
+    private var retrainPollJob: Job? = null
+    private var retrainProgressVisible = false
+
+    private fun showRetrainProgress() {
+        if (view == null || retrainProgressVisible) return
+        retrainProgressVisible = true
+        binding.pnrRetrainBtn.showProgress()
+    }
+
+    private fun hideRetrainProgress() {
+        if (!retrainProgressVisible) return
+        retrainProgressVisible = false
+        if (view != null) {
+            binding.pnrRetrainBtn.hideProgress()
+        }
+    }
+
+    private fun refreshActionButtons() {
+        if (view == null) return
+        binding.pnrTestBtn.isEnabled = !syncBusy
+        binding.pnrSyncBtn.isEnabled = !syncBusy
+        binding.pnrRetrainBtn.isEnabled = !syncBusy && !retraining
+    }
+
+    private data class StatusSnapshot(
+        val weights: PnrWeights?,
+        val pending: Int,
+        val titleEncoderReady: Boolean,
+        val feedCacheCount: Int,
+        val consumedCount: Int,
+        val lastSync: PnrLastSync?,
+        val blockedCount: Int,
+    )
+
+    private data class SavedRetrainState(
+        val baseUrl: String,
+        val startedAtMs: Long,
+    )
 
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = handleBackPressed()
@@ -88,6 +129,18 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     override fun onResume() {
         super.onResume()
         renderStatus()
+        resumeRetrainPollingIfActive()
+    }
+
+    override fun onDestroyView() {
+        statusJob?.cancel()
+        statusJob = null
+        retrainPollJob?.cancel()
+        retrainPollJob = null
+        retrainProgressVisible = false
+        syncBusy = false
+        retraining = false
+        super.onDestroyView()
     }
 
     private fun tintButtons() {
@@ -187,10 +240,10 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
             PasswordTransformationMethod.getInstance()
         }
         et.setSelection(sel.coerceAtMost(et.text?.length ?: 0))
-        binding.pnr_password_toggle_icon(passwordVisible)
+        binding.updatePasswordToggleIcon(passwordVisible)
     }
 
-    private fun FragmentPnrSettingsBinding.pnr_password_toggle_icon(visible: Boolean) {
+    private fun FragmentPnrSettingsBinding.updatePasswordToggleIcon(visible: Boolean) {
         pnrPasswordToggle.setImageResource(
             if (visible) R.drawable.ic_baseline_remove_red_eye_24
             else R.drawable.ic_visibility_off_black_24dp
@@ -198,10 +251,33 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     }
 
     private fun renderStatus() {
-        val ctx = context ?: return
-        val weights = PnrStore.getWeights(ctx)
-        val pending = PnrStore.pendingCount(ctx)
-        val last = PnrPrefs.lastSync()
+        if (view == null) return
+        val appCtx = context?.applicationContext ?: return
+        statusJob?.cancel()
+        statusJob = viewLifecycleOwner.lifecycleScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                val weights = PnrStore.getWeights(appCtx)
+                val te = weights?.titleEncoder
+                val titleEncoderReady = te?.let { PnrTitleEmbedder.isReady(appCtx, it) } ?: false
+                StatusSnapshot(
+                    weights = weights,
+                    pending = PnrStore.pendingCount(appCtx),
+                    titleEncoderReady = titleEncoderReady,
+                    feedCacheCount = PnrStore.feedCacheCount(appCtx),
+                    consumedCount = PnrStore.consumedCount(appCtx),
+                    lastSync = PnrPrefs.lastSync(),
+                    blockedCount = PnrStore.effectiveBlockedTags(appCtx, weights).size,
+                )
+            }
+            val currentCtx = context ?: return@launch
+            if (!isAdded || view == null) return@launch
+            applyStatusSnapshot(currentCtx, snap)
+        }
+    }
+
+    private fun applyStatusSnapshot(ctx: Context, snap: StatusSnapshot) {
+        val weights = snap.weights
+        val last = snap.lastSync
         binding.pnrStatusText.text = buildString {
             if (weights == null) {
                 append(getString(R.string.pnr_status_no_weights))
@@ -214,7 +290,7 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                 weights.titleEncoder?.let { te ->
                     append("\n")
                     append(
-                        if (PnrTitleEmbedder.isReady(ctx, te)) {
+                        if (snap.titleEncoderReady) {
                             getString(R.string.pnr_status_title_encoder_ready, te.model)
                         } else {
                             getString(R.string.pnr_status_title_encoder_missing, te.model)
@@ -223,13 +299,13 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                 }
             }
             append("\n")
-            append(getString(R.string.pnr_status_pending, pending))
+            append(getString(R.string.pnr_status_pending, snap.pending))
             append("\n")
             append(
                 getString(
                     R.string.pnr_status_feed_cache,
-                    PnrStore.feedCacheCount(ctx),
-                    PnrStore.consumedCount(ctx),
+                    snap.feedCacheCount,
+                    snap.consumedCount,
                 )
             )
             if (last != null) {
@@ -244,12 +320,11 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                 )
             }
         }
-        renderProfileAndBlocked(ctx, weights)
+        renderProfileAndBlocked(weights, snap.blockedCount)
     }
 
-    private fun renderProfileAndBlocked(ctx: android.content.Context, weights: PnrWeights?) {
-        val blocked = PnrStore.effectiveBlockedTags(ctx, weights)
-        binding.pnrManageBlockedBtn.text = getString(R.string.pnr_btn_manage_blocked, blocked.size)
+    private fun renderProfileAndBlocked(weights: PnrWeights?, blockedCount: Int) {
+        binding.pnrManageBlockedBtn.text = getString(R.string.pnr_btn_manage_blocked, blockedCount)
         binding.pnrProfileText.text = if (weights == null) {
             getString(R.string.pnr_profile_empty)
         } else {
@@ -285,19 +360,24 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     }
 
     private fun showManageBlockedDialog() {
-        val ctx = context ?: return
-        val appCtx = ctx.applicationContext
-        val blocked = PnrStore.effectiveBlockedTags(appCtx)
-        if (blocked.isEmpty()) {
-            Toaster.show(getString(R.string.pnr_blocked_empty))
-            return
-        }
-        showV3Menu("PnrManageBlockedMenu") {
-            for (rule in blocked.take(40)) {
-                item("✕ $rule（点击取消屏蔽）", R.drawable.ic_not_interested_black_24dp) {
-                    PnrStore.enqueueTagBlock(appCtx, remove = listOf(rule))
-                    Toaster.show(getString(R.string.pnr_unblock_tag_done, rule))
-                    renderStatus()
+        if (view == null) return
+        val appCtx = context?.applicationContext ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val blocked = withContext(Dispatchers.IO) {
+                PnrStore.effectiveBlockedTags(appCtx)
+            }
+            if (!isAdded || view == null) return@launch
+            if (blocked.isEmpty()) {
+                Toaster.show(getString(R.string.pnr_blocked_empty))
+                return@launch
+            }
+            showV3Menu("PnrManageBlockedMenu") {
+                for (rule in blocked) {
+                    item("✕ $rule（点击取消屏蔽）", R.drawable.ic_not_interested_black_24dp) {
+                        PnrStore.enqueueTagBlock(appCtx, remove = listOf(rule))
+                        Toaster.show(getString(R.string.pnr_unblock_tag_done, rule))
+                        renderStatus()
+                    }
                 }
             }
         }
@@ -313,7 +393,7 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
             .addAction(android.R.string.cancel) { d, _ -> d.dismiss() }
             .addAction(android.R.string.ok) { d, _ ->
                 val raw = builder.editText.text?.toString().orEmpty()
-                val rules = raw.split(',', '，', '\n', ' ')
+                val rules = raw.split(',', '，', '\r', '\n')
                     .map { it.trim() }
                     .filter { it.isNotEmpty() && !it.all { ch -> ch == '*' } }
                     .distinct()
@@ -328,33 +408,151 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
     }
 
     private fun triggerRemoteRetrain() {
+        if (syncBusy || retraining || view == null) return
         binding.pnrEnableSwitch.isChecked = true
         if (!save(requireComplete = true)) return
         val cfg = saved
         val appCtx = requireContext().applicationContext
-        runWithProgress(binding.pnrRetrainBtn) {
-            val (baseUrl, start) = PnrSyncManager.triggerRemoteRetrain(cfg, collect = true, tune = true, train = true)
-            Toaster.show(
-                if (start.alreadyRunning) getString(R.string.pnr_retrain_running, start.message.ifEmpty { start.step })
-                else getString(R.string.pnr_retrain_started)
-            )
-            // 最多轮询 10 分钟（每 2.5 秒查一次进度），完成后自动拉取新权重
-            var finalStatus = start
-            for (i in 0 until 240) {
-                if (finalStatus.status == "done" || finalStatus.status == "error") break
-                delay(2500L)
-                finalStatus = PnrSyncManager.pollRemoteRetrainStatus(baseUrl, cfg.password)
+        syncBusy = true
+        retraining = true
+        showRetrainProgress()
+        viewLifecycleOwner.lifecycleScope.launch {
+            var handoffToPolling = false
+            try {
+                val (baseUrl, start) = PnrSyncManager.triggerRemoteRetrain(cfg, collect = true, tune = true, train = true)
+                syncBusy = false
+                Toaster.show(
+                    if (start.alreadyRunning) getString(R.string.pnr_retrain_running, start.message.ifEmpty { start.step })
+                    else getString(R.string.pnr_retrain_started)
+                )
+                if (start.status == "done" || start.status == "error") {
+                    finishRetrainStatus(appCtx, cfg, start)
+                } else {
+                    val startedAtMs = System.currentTimeMillis()
+                    saveRetrainState(baseUrl, startedAtMs)
+                    handoffToPolling = true
+                    startRetrainPolling(baseUrl, cfg, startedAtMs, pollImmediately = false)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                ensureActive()
+                Toaster.show(t.message ?: t.javaClass.simpleName)
+                renderStatus()
+            } finally {
+                syncBusy = false
+                if (!handoffToPolling) {
+                    retraining = false
+                    hideRetrainProgress()
+                }
             }
-            if (finalStatus.status == "done") {
-                PnrSyncManager.syncNow(appCtx, cfg, forceWeights = true)
-                Toaster.show(getString(R.string.pnr_retrain_done))
-            } else if (finalStatus.status == "error") {
-                Toaster.show(finalStatus.message.ifEmpty { "重训失败" })
-            } else {
-                Toaster.show(getString(R.string.pnr_retrain_running, finalStatus.message.ifEmpty { finalStatus.step }))
-            }
-            renderStatus()
         }
+    }
+
+    private fun resumeRetrainPollingIfActive() {
+        if (view == null || retrainPollJob?.isActive == true) return
+        val savedState = loadRetrainState() ?: return
+        val cfg = PnrPrefs.load()
+        val normalizedSaved = PnrConfig.parseServerCandidates(savedState.baseUrl).firstOrNull()
+            ?: savedState.baseUrl.trimEnd('/')
+        if (
+            !cfg.isConfigured ||
+            normalizedSaved !in cfg.candidates ||
+            System.currentTimeMillis() - savedState.startedAtMs >= RETRAIN_POLL_MAX_MS
+        ) {
+            clearRetrainState()
+            return
+        }
+        startRetrainPolling(normalizedSaved, cfg, savedState.startedAtMs, pollImmediately = true)
+    }
+
+    private fun startRetrainPolling(
+        baseUrl: String,
+        cfg: PnrConfig,
+        startedAtMs: Long,
+        pollImmediately: Boolean,
+    ) {
+        if (view == null) return
+        val appCtx = requireContext().applicationContext
+        retrainPollJob?.cancel()
+        retraining = true
+        if (binding.pnrRetrainBtn.width > 0) {
+            showRetrainProgress()
+        } else {
+            binding.pnrRetrainBtn.post {
+                if (view != null && retraining) showRetrainProgress()
+            }
+        }
+        retrainPollJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                var finalStatus: PnrRetrainStatus? = null
+                var waitFirst = !pollImmediately
+                while (System.currentTimeMillis() - startedAtMs < RETRAIN_POLL_MAX_MS) {
+                    if (waitFirst) {
+                        delay(RETRAIN_POLL_INTERVAL_MS)
+                    }
+                    waitFirst = true
+                    val status = PnrSyncManager.pollRemoteRetrainStatus(baseUrl, cfg.password)
+                    finalStatus = status
+                    if (status.status == "done" || status.status == "error") break
+                }
+                finishRetrainStatus(appCtx, cfg, finalStatus)
+            } catch (ce: CancellationException) {
+                // Keep saved retrain timestamp so polling resumes cleanly if the user returns.
+                throw ce
+            } catch (t: Throwable) {
+                ensureActive()
+                clearRetrainState()
+                Toaster.show(t.message ?: t.javaClass.simpleName)
+                renderStatus()
+            } finally {
+                retrainPollJob = null
+                retraining = false
+                hideRetrainProgress()
+            }
+        }
+    }
+
+    private suspend fun finishRetrainStatus(
+        appCtx: Context,
+        cfg: PnrConfig,
+        finalStatus: PnrRetrainStatus?,
+    ) {
+        clearRetrainState()
+        if (finalStatus?.status == "done") {
+            PnrSyncManager.syncNow(appCtx, cfg, forceWeights = true)
+            Toaster.show(getString(R.string.pnr_retrain_done))
+        } else if (finalStatus?.status == "error") {
+            Toaster.show(finalStatus.message.ifEmpty { "重训失败" })
+        } else if (finalStatus != null) {
+            Toaster.show(getString(R.string.pnr_retrain_running, finalStatus.message.ifEmpty { finalStatus.step }))
+        }
+        renderStatus()
+    }
+
+    private fun retrainPrefs() =
+        context?.applicationContext?.getSharedPreferences(PREFS_RETRAIN_UI, Context.MODE_PRIVATE)
+
+    private fun saveRetrainState(baseUrl: String, startedAtMs: Long) {
+        retrainPrefs()?.edit()
+            ?.putString(KEY_RETRAIN_BASE_URL, baseUrl)
+            ?.putLong(KEY_RETRAIN_STARTED_AT_MS, startedAtMs)
+            ?.apply()
+    }
+
+    private fun loadRetrainState(): SavedRetrainState? {
+        val prefs = retrainPrefs() ?: return null
+        val url = prefs.getString(KEY_RETRAIN_BASE_URL, null).orEmpty()
+        val startedAt = prefs.getLong(KEY_RETRAIN_STARTED_AT_MS, 0L)
+        if (url.isEmpty() || startedAt <= 0L) return null
+        return SavedRetrainState(url, startedAt)
+    }
+
+    private fun clearRetrainState() {
+        retrainPrefs()?.edit()
+            ?.remove(KEY_RETRAIN_BASE_URL)
+            ?.remove(KEY_RETRAIN_STARTED_AT_MS)
+            ?.apply()
     }
 
     private fun testConnection() {
@@ -393,8 +591,8 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
         button: ProgressTextButton,
         crossinline block: suspend () -> Unit,
     ) {
-        if (busy) return
-        busy = true
+        if (syncBusy || view == null) return
+        syncBusy = true
         button.showProgress()
         viewLifecycleOwner.lifecycleScope.launch {
             try {
@@ -406,11 +604,19 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                 Toaster.show(t.message ?: t.javaClass.simpleName)
                 renderStatus()
             } finally {
+                syncBusy = false
                 if (view != null) {
                     button.hideProgress()
-                    busy = false
                 }
             }
         }
+    }
+
+    companion object {
+        private const val PREFS_RETRAIN_UI = "pnr_settings_ui"
+        private const val KEY_RETRAIN_BASE_URL = "retrain_base_url"
+        private const val KEY_RETRAIN_STARTED_AT_MS = "retrain_started_at_ms"
+        private const val RETRAIN_POLL_INTERVAL_MS = 2500L
+        private const val RETRAIN_POLL_MAX_MS = 240L * RETRAIN_POLL_INTERVAL_MS
     }
 }

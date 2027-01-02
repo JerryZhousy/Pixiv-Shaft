@@ -1,5 +1,6 @@
 package ceui.pixiv.ui.common
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
@@ -924,6 +925,9 @@ abstract class NovelFeedFragment(
             }
             if (known) {
                 if (cell.item.pnrCollapsedVerdict != null) {
+                    if (payloads.any { it === PAYLOAD_NOVEL_PNR }) {
+                        bindNovelCard(cell, showTags, showSeries, showPnrActions)
+                    }
                     bindNovelCardSelection(cell.binding, cell.item.novel, multiSelect, collapsed = true)
                     return@feedRenderer true
                 }
@@ -953,9 +957,27 @@ abstract class NovelFeedFragment(
                     if (payloads.any { it === PAYLOAD_NOVEL_PNR }) {
                         val novel = cell.item.novel
                         val spoilered = NovelMuteStore.isMuted(novel.id) || IllustNovelFilter.shouldBlurAi(novel)
-                        if (!spoilered && showPnrActions) {
-                            ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(cell.binding.pnrRatingRow.root, novel) { verdict ->
-                                onPnrFeedbackApplied(novel.id, verdict)
+                        val wasCollapsed = cell.binding.pnrCollapsedCard.isVisible
+                        cell.binding.pnrCollapsedCard.isVisible = false
+                        cell.binding.novelCardContent.isVisible = true
+                        val liveBadge = resolvePnrBadgeForRebind(
+                            cell.binding.root.context.applicationContext,
+                            novel.id,
+                            cell.item.pnrBadge,
+                            showPnrActions,
+                        )
+                        if (wasCollapsed) {
+                            loadNovelCover(cell.binding.cover, novel, spoilered)
+                            renderSpoilerParticles(cell.binding.spoilerParticles, show = spoilered, animate = false)
+                            bindNovelCardContent(cell.binding, novel, cell.item.trendingScore, liveBadge, spoilered, showTags, showSeries, showPnrActions)
+                        } else if (!spoilered) {
+                            cell.binding.pnrBadge.isVisible = !liveBadge.isNullOrBlank()
+                            cell.binding.pnrBadge.text = liveBadge.orEmpty()
+                            cell.binding.pnrRatingRow.root.isVisible = showPnrActions
+                            if (showPnrActions) {
+                                ceui.pixiv.pnr.PnrFeedbackHelper.bindRatingRow(cell.binding.pnrRatingRow.root, novel) { verdict ->
+                                    onPnrFeedbackApplied(novel.id, verdict)
+                                }
                             }
                         }
                     }
@@ -1705,6 +1727,22 @@ abstract class NovelFeedFragment(
                 val updated = if (base.isNullOrBlank()) "已评: $badgeEmoji" else "$base · 已评: $badgeEmoji"
                 item.withPnrState(updated, null)
             }
+        }
+    }
+
+    private fun resolvePnrBadgeForRebind(
+        appCtx: Context,
+        novelId: Long,
+        itemBadge: String?,
+        showPnrActions: Boolean,
+    ): String? {
+        if (!showPnrActions && itemBadge.isNullOrBlank()) return itemBadge
+        val mark = ceui.pixiv.pnr.PnrStore.getMark(appCtx, novelId)
+        val rawBase = itemBadge?.substringBefore(" · 已评:")?.takeUnless { it.startsWith("已评:") }
+        return when {
+            mark.isNullOrBlank() -> rawBase?.ifBlank { null }
+            rawBase.isNullOrBlank() -> "已评: ${ceui.pixiv.pnr.PnrNovelFeedFragment.verdictLabel(mark)}"
+            else -> "$rawBase · 已评: ${ceui.pixiv.pnr.PnrNovelFeedFragment.verdictLabel(mark)}"
         }
     }
 

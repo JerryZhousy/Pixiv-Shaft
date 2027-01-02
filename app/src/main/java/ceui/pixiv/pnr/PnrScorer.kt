@@ -107,6 +107,37 @@ data class PnrNovelInput(
     val xRestrict: Int = 0,
 )
 
+data class PnrTowerBreakdown(
+    val intercept: Double,
+    val tagSum: Double,
+    val pairSum: Double,
+    val authorOnehot: Double,
+    val numericSum: Double,
+    val flagSum: Double,
+    val titleEmbDot: Double,
+    val rawProb: Double,
+    val logitRaw: Double,
+    val logitCapped: Double,
+    val topTags: List<Pair<String, Double>>,      // up to 6 positive + up to 6 negative, sorted by |contrib| desc
+    val topPairs: List<Pair<String, Double>>,     // up to 4 sorted by |contrib| desc
+    val numericItems: List<Pair<String, Double>>, // col -> contrib
+    val flagItems: List<Pair<String, Double>>,    // col -> contrib
+)
+
+data class PnrScoreBreakdown(
+    val modelType: String,
+    val quality: PnrTowerBreakdown?,
+    val taste: PnrTowerBreakdown?,
+    val combinerIntercept: Double = 0.0,
+    val qualityWeight: Double = 0.0,
+    val tasteWeight: Double = 0.0,
+    val logitCap: Double = 0.0,
+    val boostFactors: List<Pair<String, Double>> = emptyList(), // matched (tag, oddsFactor)
+    val authorLikes: Int = 0,
+    val seriesLikes: Int = 0,
+    val usedTitleEmb: Boolean = false,
+)
+
 data class PnrScoreResult(
     val rawScore: Double,
     val finalScore: Double,
@@ -117,6 +148,7 @@ data class PnrScoreResult(
     val blockedBy: List<String>,
     val contentTags: List<String>,
     val expandedTags: List<String>,
+    val breakdown: PnrScoreBreakdown? = null,
 )
 
 data class PnrTasteProfileSummary(
@@ -143,6 +175,7 @@ class PnrWeights(
     val single: PnrTower?,
     val titleEncoder: PnrTitleEncoderSpec? = null,
     val sources: PnrSourcesSpec = PnrSourcesSpec(),
+    val seriesKeyMode: String = "title",
 ) {
     private val blockedTagSet: Set<String> = rules.blockedTags.toSet()
 
@@ -179,6 +212,7 @@ class PnrWeights(
         topK: Int = 3,
         titleEmbedding: FloatArray? = null,
         removedBlockedTags: Set<String> = emptySet(),
+        includeBreakdown: Boolean = false,
     ): PnrScoreResult {
         val expanded = canonicalTags(novel.rawTags)
         val contentTags = expanded.filter { isContentTag(it) }
@@ -186,21 +220,95 @@ class PnrWeights(
         val uidStr = if (novel.userId > 0L) novel.userId.toString() else ""
         val feats = extractFeatures(novel, expanded, contentTags, uidStr)
 
-        val (rawProb, tagContribs) = if (modelType == "two_tower" && combiner != null && quality != null && taste != null) {
-            val (pq, _) = scoreTower(quality, feats, contentTags, pairTokens, uidStr, titleEmbedding)
-            val (pt, contribs) = scoreTower(taste, feats, contentTags, pairTokens, uidStr, titleEmbedding)
-            var lq = logit(pq)
-            var lt = logit(pt)
+        val matchedBoost = expanded.filter { it in rules.boostMap }
+        val boostFactors = if (includeBreakdown && matchedBoost.isNotEmpty()) {
+            matchedBoost.map { it to (rules.boostMap[it] ?: 1.0) }
+        } else {
+            emptyList()
+        }
+
+        val rawProb: Double
+        val tagContribs: Map<String, Double>
+        val breakdown: PnrScoreBreakdown?
+        if (modelType == "two_tower" && combiner != null && quality != null && taste != null) {
+            val qOut = scoreTower(
+                quality,
+                feats,
+                contentTags,
+                pairTokens,
+                uidStr,
+                titleEmbedding,
+                includeBreakdown = includeBreakdown,
+                logitCap = combiner.logitCap,
+            )
+            val tOut = scoreTower(
+                taste,
+                feats,
+                contentTags,
+                pairTokens,
+                uidStr,
+                titleEmbedding,
+                includeBreakdown = includeBreakdown,
+                logitCap = combiner.logitCap,
+            )
+            var lq = logit(qOut.prob)
+            var lt = logit(tOut.prob)
             if (combiner.logitCap > 0.0) {
                 lq = min(lq, combiner.logitCap)
                 lt = min(lt, combiner.logitCap)
             }
-            val finalP = sigmoid(combiner.a * lq + combiner.b * lt + combiner.c)
-            finalP to contribs
+            rawProb = sigmoid(combiner.a * lq + combiner.b * lt + combiner.c)
+            tagContribs = tOut.tagContribs
+            breakdown = if (includeBreakdown) {
+                PnrScoreBreakdown(
+                    modelType = modelType,
+                    quality = qOut.breakdown,
+                    taste = tOut.breakdown,
+                    combinerIntercept = combiner.c,
+                    qualityWeight = combiner.a,
+                    tasteWeight = combiner.b,
+                    logitCap = combiner.logitCap,
+                    boostFactors = boostFactors,
+                    authorLikes = (feats["author_likes"] ?: 0.0).toInt(),
+                    seriesLikes = (feats["series_likes"] ?: 0.0).toInt(),
+                    usedTitleEmb = qOut.usedTitleEmb || tOut.usedTitleEmb,
+                )
+            } else {
+                null
+            }
         } else {
             val tower = single ?: taste ?: quality
                 ?: return PnrScoreResult(0.5, 0.5, 50, emptyList(), emptyList(), emptyList(), emptyList(), contentTags, expanded)
-            scoreTower(tower, feats, contentTags, pairTokens, uidStr, titleEmbedding)
+            val sOut = scoreTower(
+                tower,
+                feats,
+                contentTags,
+                pairTokens,
+                uidStr,
+                titleEmbedding,
+                includeBreakdown = includeBreakdown,
+                logitCap = 0.0,
+            )
+            rawProb = sOut.prob
+            tagContribs = sOut.tagContribs
+            breakdown = if (includeBreakdown) {
+                val isQualityFallback = single == null && taste == null && tower === quality
+                PnrScoreBreakdown(
+                    modelType = modelType,
+                    quality = if (isQualityFallback) sOut.breakdown else null,
+                    taste = if (isQualityFallback) null else sOut.breakdown,
+                    combinerIntercept = 0.0,
+                    qualityWeight = if (isQualityFallback) 1.0 else 0.0,
+                    tasteWeight = if (isQualityFallback) 0.0 else 1.0,
+                    logitCap = 0.0,
+                    boostFactors = boostFactors,
+                    authorLikes = (feats["author_likes"] ?: 0.0).toInt(),
+                    seriesLikes = (feats["series_likes"] ?: 0.0).toInt(),
+                    usedTitleEmb = sOut.usedTitleEmb,
+                )
+            } else {
+                null
+            }
         }
 
         val activeBaseRules = if (removedBlockedTags.isEmpty()) {
@@ -215,7 +323,6 @@ class PnrWeights(
         }
         val blockedBy = matchedBlockedRules(expanded, allRules)
 
-        val matchedBoost = expanded.filter { it in rules.boostMap }
         val finalScore = if (matchedBoost.isNotEmpty()) {
             applyBoost(rawProb, rules.boostMap, matchedBoost)
         } else {
@@ -246,12 +353,16 @@ class PnrWeights(
             blockedBy = blockedBy,
             contentTags = contentTags,
             expandedTags = expanded,
+            breakdown = breakdown,
         )
     }
 
     fun effectiveMinTextLength(isSeries: Boolean): Int {
-        val configured = if (isSeries) rules.minTextLengthSeries else rules.minTextLength
-        return max(configured, TASTE_FEED_MIN_TEXT_LENGTH)
+        return if (isSeries) {
+            max(0, rules.minTextLengthSeries)
+        } else {
+            max(rules.minTextLength, TASTE_FEED_MIN_TEXT_LENGTH)
+        }
     }
 
     fun meetsMinTextLength(novel: PnrNovelInput): Boolean {
@@ -343,6 +454,30 @@ class PnrWeights(
         return true
     }
 
+    private fun lookupSeriesRate(seriesId: Long, seriesTitle: String): Double {
+        val st = seriesTitle.trim()
+        if (seriesId > 0L) {
+            stats.seriesRates["id:$seriesId"]?.let { return it }
+            if (seriesKeyMode != "id_or_title" && st.isNotEmpty()) {
+                stats.seriesRates[st]?.let { return it }
+            }
+            return stats.prior
+        }
+        return if (st.isNotEmpty()) stats.seriesRates[st] ?: stats.prior else stats.prior
+    }
+
+    private fun lookupSeriesLikes(seriesId: Long, seriesTitle: String): Int {
+        val st = seriesTitle.trim()
+        if (seriesId > 0L) {
+            seriesLikes["id:$seriesId"]?.let { return it }
+            if (seriesKeyMode != "id_or_title" && st.isNotEmpty()) {
+                seriesLikes[st]?.let { return it }
+            }
+            return 0
+        }
+        return if (st.isNotEmpty()) seriesLikes[st] ?: 0 else 0
+    }
+
     private fun extractFeatures(
         novel: PnrNovelInput,
         expandedTags: List<String>,
@@ -352,14 +487,13 @@ class PnrWeights(
         val tl = max(0, novel.textLength).toDouble()
         val bm = max(0, novel.totalBookmarks).toDouble()
         val tv = max(0, novel.totalView).toDouble()
-        val seriesTitle = novel.seriesTitle
         val r18 = novel.xRestrict > 0 || expandedTags.any { isR18Tag(it) }
 
         val vals = contentTags.mapNotNull { stats.tagRates[it] }
         val au = if (uidStr.isNotEmpty()) stats.authorStats[uidStr] else null
-        val se = if (seriesTitle.isNotEmpty()) stats.seriesRates[seriesTitle] else null
+        val seriesRate = lookupSeriesRate(novel.seriesId, novel.seriesTitle)
 
-        val seriesLikeCnt = if (seriesTitle.isNotEmpty()) (seriesLikes[seriesTitle] ?: 0).toDouble() else 0.0
+        val seriesLikeCnt = lookupSeriesLikes(novel.seriesId, novel.seriesTitle).toDouble()
         val authorLikeCnt = if (uidStr.isNotEmpty()) (authorLikes[uidStr] ?: 0).toDouble() else 0.0
 
         return mapOf(
@@ -379,9 +513,16 @@ class PnrWeights(
             "tag_hit_frac" to if (contentTags.isNotEmpty()) vals.size.toDouble() / contentTags.size else 0.0,
             "author_rate" to (au?.second ?: stats.prior),
             "author_n" to (au?.first?.toDouble() ?: 0.0),
-            "series_rate" to (se ?: stats.prior),
+            "series_rate" to seriesRate,
         )
     }
+
+    private class TowerScoreOutput(
+        val prob: Double,
+        val tagContribs: Map<String, Double>,
+        val usedTitleEmb: Boolean,
+        val breakdown: PnrTowerBreakdown?,
+    )
 
     private fun scoreTower(
         tower: PnrTower,
@@ -390,15 +531,23 @@ class PnrWeights(
         pairTokens: List<String>,
         uidStr: String,
         titleEmbedding: FloatArray? = null,
-    ): Pair<Double, Map<String, Double>> {
-        var z = tower.intercept
+        includeBreakdown: Boolean = false,
+        logitCap: Double = 0.0,
+    ): TowerScoreOutput {
+        val intercept = tower.intercept
         val (tagSum, tagContribs) = scoreTfidf(contentTags, tower.tags)
-        z += tagSum
-        val (pairSum, _) = scoreTfidf(pairTokens, tower.tagPairs)
-        z += pairSum
-        if (tower.authorOnehot.isNotEmpty()) {
+        val (pairSum, pairContribs) = scoreTfidf(pairTokens, tower.tagPairs)
+        val authorOnehot = if (tower.authorOnehot.isNotEmpty()) {
             val tok = "AUTHOR::${if (uidStr in topAuthors) uidStr else "OTHER"}"
-            z += tower.authorOnehot[tok] ?: 0.0
+            tower.authorOnehot[tok] ?: 0.0
+        } else {
+            0.0
+        }
+        var numericSum = 0.0
+        val numericItems = if (includeBreakdown && tower.numeric.isNotEmpty()) {
+            ArrayList<Pair<String, Double>>(tower.numeric.size)
+        } else {
+            null
         }
         for (item in tower.numeric) {
             var v = feats[item.col] ?: 0.0
@@ -406,19 +555,77 @@ class PnrWeights(
                 v = ln(1.0 + max(0.0, v))
             }
             val sc = if (item.scale == 0.0) 1.0 else item.scale
-            z += ((v - item.mean) / sc) * item.coef
+            val contrib = ((v - item.mean) / sc) * item.coef
+            numericSum += contrib
+            numericItems?.add(item.col to contrib)
+        }
+        var flagSum = 0.0
+        val flagItems = if (includeBreakdown && tower.flags.isNotEmpty()) {
+            ArrayList<Pair<String, Double>>(tower.flags.size)
+        } else {
+            null
         }
         for (item in tower.flags) {
-            z += (feats[item.col] ?: 0.0) * item.coef
+            val contrib = (feats[item.col] ?: 0.0) * item.coef
+            flagSum += contrib
+            flagItems?.add(item.col to contrib)
         }
-        if (tower.titleEmb.isNotEmpty() && titleEmbedding != null && titleEmbedding.size == tower.titleEmb.size) {
-            var dot = 0.0
+        val usedEmb = tower.titleEmb.isNotEmpty() &&
+            titleEmbedding != null &&
+            titleEmbedding.size == tower.titleEmb.size
+        var titleEmbDot = 0.0
+        if (usedEmb) {
+            val te = titleEmbedding!!
             for (i in tower.titleEmb.indices) {
-                dot += titleEmbedding[i].toDouble() * tower.titleEmb[i].toDouble()
+                titleEmbDot += te[i].toDouble() * tower.titleEmb[i].toDouble()
             }
-            z += dot
         }
-        return sigmoid(z) to tagContribs
+        val z = intercept + tagSum + pairSum + authorOnehot + numericSum + flagSum + titleEmbDot
+        val prob = sigmoid(z)
+        val breakdown = if (includeBreakdown) {
+            val posTags = tagContribs.entries
+                .asSequence()
+                .filter { it.value > 0.0 && it.key.isNotEmpty() }
+                .sortedByDescending { it.value }
+                .take(6)
+                .map { it.key to it.value }
+                .toList()
+            val negTags = tagContribs.entries
+                .asSequence()
+                .filter { it.value < 0.0 && it.key.isNotEmpty() }
+                .sortedBy { it.value }
+                .take(6)
+                .map { it.key to it.value }
+                .toList()
+            val topTags = (posTags + negTags).sortedByDescending { kotlin.math.abs(it.second) }
+            val topPairs = pairContribs.entries
+                .asSequence()
+                .filter { it.value != 0.0 && it.key.isNotEmpty() }
+                .sortedByDescending { kotlin.math.abs(it.value) }
+                .take(4)
+                .map { it.key.replace(PAIR_SEP, " + ") to it.value }
+                .toList()
+            val logitCapped = if (logitCap > 0.0) min(logit(prob), logitCap) else z
+            PnrTowerBreakdown(
+                intercept = intercept,
+                tagSum = tagSum,
+                pairSum = pairSum,
+                authorOnehot = authorOnehot,
+                numericSum = numericSum,
+                flagSum = flagSum,
+                titleEmbDot = titleEmbDot,
+                rawProb = prob,
+                logitRaw = z,
+                logitCapped = logitCapped,
+                topTags = topTags,
+                topPairs = topPairs,
+                numericItems = numericItems ?: emptyList(),
+                flagItems = flagItems ?: emptyList(),
+            )
+        } else {
+            null
+        }
+        return TowerScoreOutput(prob = prob, tagContribs = tagContribs, usedTitleEmb = usedEmb, breakdown = breakdown)
     }
 
     companion object {
@@ -428,11 +635,28 @@ class PnrWeights(
         private val R18_TAG_RE = Regex("^r-?18g?$", RegexOption.IGNORE_CASE)
         private val HIRAGANA_RE = Regex("[\\u3041-\\u309f]")
         private val KATAKANA_RE = Regex("[\\u30a0-\\u30ff\\u31f0-\\u31ff\\uff66-\\uff9f]")
-        private val HAN_RE = Regex("[\\u2e80-\\u2eff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]")
         private val CN_TAG_MARKERS = setOf(
             "中文", "中国语", "中國語", "中国語", "Chinese", "chinese",
             "中文小说", "中文小說", "中文同人", "中文原創", "中文原创",
         )
+
+        private fun isHanCodePoint(cp: Int): Boolean =
+            cp in 0x2E80..0x2EFF ||
+                cp in 0x3400..0x4DBF ||
+                cp in 0x4E00..0x9FFF ||
+                cp in 0xF900..0xFAFF ||
+                cp in 0x20000..0x2FA1F
+
+        private fun countHan(text: String): Int {
+            var count = 0
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                if (isHanCodePoint(cp)) count++
+                i += Character.charCount(cp)
+            }
+            return count
+        }
 
         fun isR18Tag(tag: String): Boolean = R18_TAG_RE.matches(tag.trim())
 
@@ -485,7 +709,7 @@ class PnrWeights(
             val text = "$title\n$caption"
             val hira = HIRAGANA_RE.findAll(text).count()
             val kata = KATAKANA_RE.findAll(text).count()
-            val han = HAN_RE.findAll(text).count()
+            val han = countHan(text)
             val cjk = hira + kata + han
             if (cjk == 0) {
                 return title.isBlank() && caption.isBlank()
@@ -614,11 +838,20 @@ class PnrWeights(
             tagsOf: (T) -> Set<String>,
             authorOf: (T) -> String,
             scoreOf: (T) -> Double,
+            authorIdOf: (T) -> Long = { 0L },
         ): List<T> {
             val n = candidates.size
             if (n == 0 || topN <= 0) return emptyList()
             val tagSets = candidates.map { tagsOf(it) }
-            val authors = candidates.map { authorOf(it) }
+            val authors = candidates.map { item ->
+                val uid = authorIdOf(item)
+                if (uid > 0L) {
+                    "id:$uid"
+                } else {
+                    val name = authorOf(item).trim()
+                    if (name.isNotEmpty()) "name:$name" else ""
+                }
+            }
             val scores = candidates.map { scoreOf(it) }
             val pen = DoubleArray(n)
             val alive = BooleanArray(n) { true }
@@ -732,6 +965,7 @@ class PnrWeights(
             val schema = root.optInt("schema", 0)
             require(schema == 1) { "不支持的 weights.json schema 版本：$schema" }
             val modelType = root.optString("model_type", "two_tower")
+            val seriesKeyMode = root.optString("series_key_mode", "title").trim().ifEmpty { "title" }
             val trainedAt = root.optString("trained_at", "")
             val revision = root.optString("revision", "")
             val metaObj = root.optJSONObject("meta")
@@ -832,6 +1066,7 @@ class PnrWeights(
                 single = single,
                 titleEncoder = titleEncoder,
                 sources = sources,
+                seriesKeyMode = seriesKeyMode,
             )
         }
 

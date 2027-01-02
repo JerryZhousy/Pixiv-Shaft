@@ -84,6 +84,14 @@ object PnrFeedbackHelper {
         }
     }
 
+    fun showExplain(
+        fragment: Fragment,
+        novel: Novel,
+        source: String = PnrSources.RECOMMENDED,
+    ) {
+        PnrExplainSheet.show(fragment, novel, source)
+    }
+
     fun showRatingMenu(
         fragment: Fragment,
         novel: Novel,

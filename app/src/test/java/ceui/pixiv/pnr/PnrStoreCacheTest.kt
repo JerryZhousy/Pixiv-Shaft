@@ -321,7 +321,7 @@ class PnrStoreCacheTest {
     }
 
     @Test
-    fun `source attribution auto resolves for click and feedback while keeping explicit bookmark source`() {
+    fun `source attribution auto resolves for click feedback and bookmark without polluting recommended stats`() {
         PnrStore.recordNovelSources(
             ctx,
             mapOf(
@@ -335,18 +335,25 @@ class PnrStoreCacheTest {
 
         val nPeer = sampleNovel(801L)
         val nSeries = sampleNovel(802L)
+        val nUnknown = sampleNovel(803L)
 
         PnrStore.enqueueClick(ctx, nPeer)
         PnrStore.enqueueFeedback(ctx, nSeries, "like")
         PnrStore.enqueueFeedback(ctx, nSeries, "like", source = "bookmark")
+        PnrStore.enqueueFeedback(ctx, nUnknown, "like", source = "bookmark")
 
         val ops = PnrStore.readPendingOps(ctx)
-        assertEquals(3, ops.size)
+        assertEquals(4, ops.size)
         assertEquals("click", ops[0].optString("kind"))
         assertEquals(PnrSources.PEER, ops[0].optString("source"))
         assertEquals("feedback", ops[1].optString("kind"))
         assertEquals(PnrSources.SERIES, ops[1].optString("source"))
-        assertEquals("bookmark", ops[2].optString("source"))
+        assertEquals(PnrSources.SERIES, ops[2].optString("source"))
+        assertEquals("bookmark", ops[3].optString("source"))
+
+        val stats = PnrStore.loadChannelStats(ctx)
+        assertEquals(1, stats[PnrSources.SERIES]?.likes)
+        assertEquals(0, stats[PnrSources.RECOMMENDED]?.likes ?: 0)
     }
 
     @Test
@@ -481,8 +488,9 @@ class PnrStoreCacheTest {
             ctx,
             mapOf(3101L to PnrSources.PEER, 3102L to PnrSources.SUBSCRIPTION),
         )
-        // 曝光不写入 consumed，不应隐藏作品
+        // 曝光不写入 consumed，不应隐藏作品，但会写入跨会话 reported_impressions 记录
         assertFalse(PnrStore.isOpenedOrRated(ctx, 3101L, now))
+        assertTrue(PnrStore.isImpressionReported(ctx, 3101L))
         assertEquals(1, PnrStore.pendingCount(ctx))
         val op = PnrStore.readPendingOps(ctx).first()
         assertEquals("impression", op.optString("kind"))

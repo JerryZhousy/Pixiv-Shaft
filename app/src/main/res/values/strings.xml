@@ -4142,6 +4142,23 @@
     <string name="pnr_btn_add_blocked" translatable="false">新增屏蔽规则</string>
     <string name="pnr_add_blocked_hint" translatable="false">输入标签或通配符，例如 ntr、*兽人*</string>
     <string name="pnr_blocked_empty" translatable="false">当前没有生效的屏蔽标签规则</string>
+    <string name="pnr_explain_menu_entry" translatable="false">为什么推荐这部</string>
+    <string name="pnr_explain_title" translatable="false">推荐评分构成</string>
+    <string name="pnr_explain_loading" translatable="false">正在计算评分构成…</string>
+    <string name="pnr_explain_no_weights" translatable="false">尚未同步电脑端推荐权重，无法计算评分构成</string>
+    <string name="pnr_explain_summary_meta" translatable="false">来源 %1$s · 原始分 %2$s · 模型 %3$s</string>
+    <string name="pnr_explain_title_emb_hit" translatable="false">已命中标题语义向量</string>
+    <string name="pnr_explain_title_emb_miss" translatable="false">未加载标题语义向量</string>
+    <string name="pnr_explain_logit_capped" translatable="false">已触发对数上限截断</string>
+    <string name="pnr_explain_section_taste" translatable="false">口味塔贡献</string>
+    <string name="pnr_explain_section_quality" translatable="false">质量塔贡献</string>
+    <string name="pnr_explain_section_single" translatable="false">单模型贡献</string>
+    <string name="pnr_explain_section_boost" translatable="false">加权倍率（odds）</string>
+    <string name="pnr_explain_section_affinity" translatable="false">作者与系列亲和</string>
+    <string name="pnr_explain_section_tags" translatable="false">标签快捷屏蔽</string>
+    <string name="pnr_explain_section_tags_hint" translatable="false">点按标签可立即屏蔽或取消屏蔽，改动将在下次同步时回传电脑端</string>
+    <string name="pnr_explain_blocked_by" translatable="false">当前命中屏蔽规则：%1$s</string>
+    <string name="pnr_explain_close" translatable="false">关闭</string>
     <string name="last_clicked_marker" translatable="false">📍 上次点击</string>
     <string name="following_jump_last_viewed" translatable="false">跳转到上次点击的作品</string>
     <string name="following_jump_last_viewed_empty" translatable="false">暂无本页浏览记录</string>

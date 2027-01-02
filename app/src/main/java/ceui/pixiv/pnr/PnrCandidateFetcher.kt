@@ -601,7 +601,7 @@ class PnrCandidateFetcher(
             }
             .filter { (uid, _, _) ->
                 uid !in knownFollowed &&
-                    ObjectPool.get<User>(uid).value?.is_followed != true &&
+                    ObjectPool.current<User>(uid)?.is_followed != true &&
                     (pendingByAuthor[uid] ?: 0) < MAX_PENDING_PER_AUTHOR &&
                     now - (state.authorFetchedAt[uid] ?: 0L) >= AUTHOR_COOLDOWN_MS
             }

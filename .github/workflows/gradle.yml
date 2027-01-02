@@ -406,7 +406,11 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/gradle-warm.log"
-          if ./gradlew :app:bundleGithubDebugClassesToRuntimeJar 2>&1 | tee "$log"; then
+          # Raise Kotlin daemon heap above gradle.properties (3g) for large githubDebug FIR compilation on 16GB CI runners.
+          if ./gradlew :app:bundleGithubDebugClassesToRuntimeJar \
+            -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            2>&1 | tee "$log"; then
             exit 0
           else
             status=$?
@@ -415,7 +419,10 @@ jobs:
             exit "$status"
           fi
           echo 'KSP plugin resolution failed; retrying with refreshed dependency metadata.'
-          ./gradlew :app:bundleGithubDebugClassesToRuntimeJar --refresh-dependencies --info
+          ./gradlew :app:bundleGithubDebugClassesToRuntimeJar \
+            -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            --refresh-dependencies --info
       - *verify_room_schemas
 
       - name: Package resolved Gradle dependencies

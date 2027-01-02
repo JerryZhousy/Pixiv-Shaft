@@ -2,6 +2,7 @@ package ceui.pixiv.ui.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import ceui.lisa.R
 import ceui.lisa.activities.BaseActivity
 import ceui.lisa.database.DownloadDao
 import ceui.lisa.database.downloadProbeDispatcher
@@ -206,6 +207,7 @@ class ArtworkV3ViewModel @AssistedInject constructor(
         val illust = illustBean ?: run {
             Timber.tag(DownloadRecordStateSource.LOG_TAG)
                 .w("triggerDownload dropped illustId=%d reason=bean_missing", illustId)
+            Common.showToast(R.string.now_loading)
             return
         }
         downloadCheckJob?.cancel()
@@ -243,7 +245,7 @@ class ArtworkV3ViewModel @AssistedInject constructor(
             watchQueueWhileWaiting(illust.page_count)
         } else {
             _downloadFabState.value = DownloadFab.Downloading(0)
-            startProgressPolling(illust.page_count)
+            startProgressPolling(illust.page_count, requireEnqueue = true)
         }
     }
 
@@ -273,23 +275,51 @@ class ArtworkV3ViewModel @AssistedInject constructor(
      * 轮询 Manager 队列中当前 illust 的下载进度。只关心本作品的 DownloadItem。
      * 进度 = (已完成页 × 100 + 正在下载页的 nonius) / 总页数。
      */
-    private fun startProgressPolling(pageCount: Int) {
+    private fun startProgressPolling(pageCount: Int, requireEnqueue: Boolean = false) {
         if (progressPollingJob?.isActive == true) return
         isPollingProgress = true
         progressPollingJob = viewModelScope.launch {
+            var sawQueued = !requireEnqueue
+            var waitingTicks = 0
             while (isPollingProgress) {
                 kotlinx.coroutines.delay(300)
                 // contentSnapshot() 是带 synchronized 的浅拷贝;直接 .content 拿 live list 会 CME。
                 val items = ceui.lisa.core.Manager.get().contentSnapshot()
                 val myItems = items.filter { it.illust?.id == illustId }
+                if (myItems.isEmpty() && !sawQueued) {
+                    // Async enqueue (SAF probe/dialog, full-detail fetch, gif metadata) may not
+                    // have landed yet, or the user may have cancelled the dialog. Never assume Done.
+                    waitingTicks++
+                    if (waitingTicks >= MAX_ENQUEUE_WAIT_TICKS) {
+                        isPollingProgress = false
+                        if (downloadFabActive) refreshDownloadFab()
+                        break
+                    }
+                    continue
+                }
+                if (myItems.isNotEmpty()) {
+                    sawQueued = true
+                }
                 val resolvedState = resolveFabState(myItems, pageCount)
                 if (resolvedState is DownloadFab.Done) {
-                    // 队列清空 = 下载完成,直接设 Done,避免经过 Idle 闪烁
                     isPollingProgress = false
-                    downloadedCache = true
-                    // viewModelScope 在 Main 上；同步提交避免 postValue 排队期间被完成广播 /
-                    // ViewPager 横滑触发的 refresh 插入，随后旧 Done 又反向覆盖新状态。
-                    _downloadFabState.value = DownloadFab.Done
+                    val bean = illustBean
+                    val actuallyDownloaded = if (bean != null) {
+                        try {
+                            checkDownloadedOnIo(bean)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            Timber.e(e, "downloaded verification failed")
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    downloadedCache = actuallyDownloaded
+                    if (downloadFabActive) {
+                        _downloadFabState.value = if (actuallyDownloaded) DownloadFab.Done else DownloadFab.Idle
+                    }
                     break
                 }
                 if (resolvedState is DownloadFab.Paused || resolvedState is DownloadFab.Resume) {
@@ -408,14 +438,7 @@ class ArtworkV3ViewModel @AssistedInject constructor(
         val bean = illustBean ?: return
         downloadCheckJob = viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    val dao = downloadDaoLazy.get()
-                    // hasDownloadRecord 走 v38 的 illustId 索引(O(log n));存量回填未完成时退回旧 LIKE 兜底。
-                    Common.isIllustDownloaded(bean) ||
-                            withContext(downloadProbeDispatcher) {
-                                dao.hasDownloadRecord(bean.id)
-                            }
-                }
+                val result = checkDownloadedOnIo(bean)
                 downloadedCache = result
                 recomputeFab()
             } catch (ce: CancellationException) {
@@ -427,6 +450,19 @@ class ArtworkV3ViewModel @AssistedInject constructor(
                 recomputeFab()
             }
         }
+    }
+
+    private suspend fun checkDownloadedOnIo(bean: Illust): Boolean = withContext(Dispatchers.IO) {
+        val dao = downloadDaoLazy.get()
+        // hasDownloadRecord 走 v38 的 illustId 索引(O(log n));存量回填未完成时退回旧 LIKE 兜底。
+        Common.isIllustDownloaded(bean) ||
+            withContext(downloadProbeDispatcher) {
+                dao.hasDownloadRecord(bean.id)
+            }
+    }
+
+    private companion object {
+        const val MAX_ENQUEUE_WAIT_TICKS = 20
     }
 }
 

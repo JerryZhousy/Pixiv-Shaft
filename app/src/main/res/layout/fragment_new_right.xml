@@ -187,12 +187,12 @@
                     android:layout_marginEnd="6dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
                     android:clickable="true"
-                    android:contentDescription="Timeline"
+                    android:contentDescription="@string/layout_mode"
                     android:focusable="true"
                     android:padding="6dp"
                     android:src="@drawable/ic_baseline_dehaze_24"
                     android:tint="@color/v3_text_2"
-                    tools:ignore="HardcodedText,UseAppTint" />
+                    tools:ignore="UseAppTint" />
 
                 <!-- 关注小说模式下复用 timeline_toggle 的 36dp 槽位，一键跳转到本页上次点击的作品 -->
                 <FrameLayout

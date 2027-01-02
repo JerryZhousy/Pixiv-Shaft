@@ -324,7 +324,11 @@ internal class CommunityCommentStore(
 
     fun send(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || text.codePointCount(0, text.length) > 2000) return
+        if (text.isEmpty()) return
+        if (text.codePointCount(0, text.length) > MAX_COMMENT_LENGTH) {
+            mutableAlert.value = PlazaMessage(R.string.plaza_body_limit, listOf(MAX_COMMENT_LENGTH))
+            return
+        }
         if (mutable.value.sending || targetId <= 0L) return
         val account = currentUid()
         if (account <= 0L) {
@@ -537,5 +541,6 @@ internal class CommunityCommentStore(
         private const val PAGE_LIMIT = 20
         private const val THREAD_PAGE_LIMIT = 20
         private const val PREVIEW_LIMIT = 2
+        private const val MAX_COMMENT_LENGTH = 2000
     }
 }

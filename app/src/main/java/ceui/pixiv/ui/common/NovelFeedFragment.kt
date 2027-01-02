@@ -97,6 +97,8 @@ private val PAYLOAD_NOVEL_LAST_CLICKED = Any()
 internal val PAYLOAD_NOVEL_FOLLOW_MARKER = Any()
 internal val PAYLOAD_NOVEL_SERIES_BOOKMARK = Any()
 
+private data class FollowedBadgeBgKey(val fill: Int, val stroke: Int, val strokePx: Int)
+
 /** 封面 Glide 请求去重 key（存在 ImageView.tag 上）：url + 请求尺寸 + 是否模糊。 */
 private data class NovelImageRequestKey(
     val cacheKey: String?,
@@ -812,17 +814,20 @@ abstract class NovelFeedFragment(
                 multiSelect.onToggleNovelSelection(tapped.novel.id)
                 return true
             }
-            cell.binding.root.setOnClick {
-                if (toggleIfSelecting()) return@setOnClick
-                val tapped = cell.itemOrNull ?: return@setOnClick
-                if (tapped.pnrCollapsedVerdict != null) return@setOnClick
-                // 已屏蔽的卡：点一下 = 取消屏蔽，再点才打开（对齐插画卡）。不直接打开——
-                // 否则「屏蔽」等于没屏蔽，手一滑就把刚盖住的东西整屏铺开了。
-                unmuteOr(tapped.novel) {
-                    recordLastClickedNovel(tapped.novel)
-                    openNovelDetail(tapped.novel.id)
+            val onCardClick = {
+                if (!toggleIfSelecting()) {
+                    val tapped = cell.itemOrNull
+                    if (tapped != null && tapped.pnrCollapsedVerdict == null) {
+                        // 已屏蔽的卡：点一下 = 取消屏蔽，再点才打开（对齐插画卡）。不直接打开——
+                        // 否则「屏蔽」等于没屏蔽，手一滑就把刚盖住的东西整屏铺开了。
+                        unmuteOr(tapped.novel) {
+                            recordLastClickedNovel(tapped.novel)
+                            openNovelDetail(tapped.novel.id)
+                        }
+                    }
                 }
             }
+            cell.binding.root.setOnClick { onCardClick() }
             cell.binding.pnrCollapsedUndo.setOnClick {
                 val tapped = cell.itemOrNull ?: return@setOnClick
                 undoPnrFeedback(tapped.novel.id)
@@ -844,20 +849,31 @@ abstract class NovelFeedFragment(
             }
             listOf(
                 cell.binding.root,
-                cell.binding.cover,
                 cell.binding.userHead,
                 cell.binding.author,
                 cell.binding.series,
                 cell.binding.seriesBookmarkedBadge,
                 cell.binding.novelTag,
             ).forEach { it.setOnLongClickListener(onCardLongPress) }
-            // 封面 / 头像 / 作者名都有独立点击，屏蔽态同样是先取消屏蔽——否则点封面会直接
-            // 打开未模糊的大图、点作者会进作者页，等于把刚盖住的东西整屏铺开。
-            cell.binding.cover.setOnClick {
-                if (toggleIfSelecting()) return@setOnClick
-                val tapped = cell.itemOrNull ?: return@setOnClick
-                unmuteOr(tapped.novel) { openCoverImage(tapped.novel) }
+            // 点击封面统一走整卡打开小说（避免误触打开大图）；长按封面查看封面大图。
+            // 屏蔽态或无实际封面时回退到卡片菜单，避免泄露未打码大图或打开占位图/旧图。
+            cell.binding.cover.setOnClick { onCardClick() }
+            cell.binding.cover.setOnLongClickListener { v ->
+                val pressed = cell.itemOrNull ?: return@setOnLongClickListener false
+                if (pressed.pnrCollapsedVerdict != null) return@setOnLongClickListener false
+                WitHaptics.prepareLongClick(v)
+                val spoilered = NovelMuteStore.isMuted(pressed.novel.id) ||
+                    IllustNovelFilter.shouldBlurAi(pressed.novel)
+                val hasRealCover = pressed.novel.realCoverUrl != null ||
+                    !pressed.novel.image_urls?.original.isNullOrBlank()
+                if (!spoilered && hasRealCover && !resolveCoverViewerUrl(pressed.novel).isNullOrBlank()) {
+                    openCoverImage(pressed.novel)
+                } else {
+                    showNovelCardMenu(pressed)
+                }
+                true
             }
+            // 头像 / 作者名有独立点击，屏蔽态同样是先取消屏蔽。
             cell.binding.userHead.setOnClick {
                 if (toggleIfSelecting()) return@setOnClick
                 val tapped = cell.itemOrNull ?: return@setOnClick
@@ -1238,12 +1254,14 @@ abstract class NovelFeedFragment(
         // 显示（#1038），可由「小说列表显示标签译文」恢复（#1089）。「标签折叠」开启时
         // 超 6 个折叠成「+N」，关闭时 maxTags=-1 全量展示；searchIndex=1 跳搜索页「小说」tab。
         val tags = if (showTags && Shaft.sSettings.isShowNovelCardTags) novel.tags.orEmpty() else emptyList()
-        b.novelTag.compact = true
         b.novelTag.searchIndex = 1
-        b.novelTag.showHashPrefix = false
-        b.novelTag.showTranslation = Shaft.sSettings.isShowNovelCardTagTranslations
-        b.novelTag.maxTags = if (Shaft.sSettings.isCollapseNovelCardTags) 6 else -1
-        b.novelTag.setTags(tags)
+        b.novelTag.batchUpdate {
+            compact = true
+            showHashPrefix = false
+            showTranslation = Shaft.sSettings.isShowNovelCardTagTranslations
+            maxTags = if (Shaft.sSettings.isCollapseNovelCardTags) 6 else -1
+            b.novelTag.setTags(tags)
+        }
         b.novelTag.isVisible = tags.isNotEmpty()
 
         val headUrl = novel.user?.let { GlideUtil.getHead(it) }
@@ -1293,12 +1311,17 @@ abstract class NovelFeedFragment(
         if (marked) {
             val palette = V3Palette.from(ctx)
             b.followedBadge.setTextColor(palette.textAccent)
-            b.followedBadge.background = shape(
-                ctx.dpF(10f),
-                palette.alpha15,
-                palette.alpha30,
-                ctx.hairlinePx(),
-            )
+            val hairline = ctx.hairlinePx()
+            val badgeKey = FollowedBadgeBgKey(palette.alpha15, palette.alpha30, hairline)
+            if (b.followedBadge.tag != badgeKey) {
+                b.followedBadge.tag = badgeKey
+                b.followedBadge.background = shape(
+                    ctx.dpF(10f),
+                    palette.alpha15,
+                    palette.alpha30,
+                    hairline,
+                )
+            }
             b.userHead.strokeColor = ColorStateList.valueOf(palette.primary)
             b.userHead.strokeWidth = ctx.dpF(1.5f)
             val pad = ctx.dpF(0.75f).toInt()
@@ -1786,18 +1809,21 @@ abstract class NovelFeedFragment(
         )
     }
 
+    private fun resolveCoverViewerUrl(novel: Novel): String? =
+        novelCoverMasterUrl(novel.resolvedCoverUrl())
+            ?: novel.image_urls?.let { it.original ?: it.large ?: it.medium ?: it.square_medium }
+
     /**
-     * 封面点击看封面大图（对齐 NAdapter 的「图片详情」）。app-api 的小说 image_urls 没有 original，
+     * 封面长按看封面大图（对齐 NAdapter 的「图片详情」）。app-api 的小说 image_urls 没有 original，
      * large 也只是 240 宽的缩略图，所以先试母图（[novelCoverMasterUrl]），
      * 再按 ImageUrlsBean.getMaxImage 的顺序回落。
      */
     protected fun openCoverImage(novel: Novel) {
-        val url = novelCoverMasterUrl(novel.resolvedCoverUrl())
-            ?: novel.image_urls?.let { it.original ?: it.large ?: it.medium ?: it.square_medium }
-            ?: return
+        val url = resolveCoverViewerUrl(novel) ?: return
+        val glideUrl = GlideUtil.getUrl(url) ?: return
         startActivity(
             Intent(requireContext(), TemplateActivity::class.java).apply {
-                putExtra(Params.URL, GlideUtil.getUrl(url).toStringUrl())
+                putExtra(Params.URL, glideUrl.toStringUrl())
                 putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.IMAGE_DETAIL.key)
             }
         )

@@ -90,18 +90,29 @@
             </FrameLayout>
 
             <!-- 现代化收藏按钮：
-                 40dp 深色圆底座 + 24dp 心形 icon（4dp 外边距已上移到操作行，卡片圆角照样不被顶死）。
-                 未收藏 = 白色空心描边，已收藏 = 红色实心（IllustStaggerRenderer.renderLikeState 切这对 drawable） -->
-            <ImageButton
+                 可见底座仍为 40dp 深色圆 + 24dp 心形 icon，外层 48dp FrameLayout 将热区扩到 48dp
+                 （与 snapshot_button 一致，卡片右下角视觉位置不变）。
+                 未收藏 = 白色空心描边，已收藏 = 红色实心（IllustStaggerRenderer.renderLikeState 切这对 drawable 与无障碍文案）。 -->
+            <FrameLayout
                 android:id="@+id/like_button"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="@dimen/four_dp"
-                android:background="@drawable/bg_like_pill"
-                android:padding="@dimen/eight_dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_like_heart_outline"
-                app:tint="@android:color/white" />
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:clickable="true"
+                android:contentDescription="@string/reader_desc_bookmark"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/like_icon"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="bottom|end"
+                    android:background="@drawable/bg_like_pill"
+                    android:importantForAccessibility="no"
+                    android:padding="@dimen/eight_dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_like_heart_outline"
+                    app:tint="@android:color/white" />
+            </FrameLayout>
         </ceui.pixiv.widget.IllustCardActionRowLayout>
 
         <!-- 收藏爆发动画层：按需 ViewStub 懒加载，点收藏时才真正 inflate 72dp LikeBurstView，

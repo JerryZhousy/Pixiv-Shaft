@@ -49,6 +49,7 @@ import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.hjq.toast.Toaster
 import ceui.pixiv.witstudio.dialog.WitDialog
 import ceui.pixiv.witstudio.dialog.WitDialogAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -150,9 +151,10 @@ class DoneListV3Fragment : Fragment() {
         list.addOnScrollListener(doneScrollListener!!)
 
         val empty = view.findViewById<View>(R.id.emptyState)
-        view.findViewById<TextView>(R.id.emptyTitle).text =
-            getString(R.string.dlmgr_done_empty_title)
-        view.findViewById<TextView>(R.id.emptyHint).text = getString(R.string.dlmgr_done_empty_hint)
+        val emptyTitle = view.findViewById<TextView>(R.id.emptyTitle)
+        val emptyHint = view.findViewById<TextView>(R.id.emptyHint)
+        emptyTitle.text = getString(R.string.dlmgr_done_empty_title)
+        emptyHint.text = getString(R.string.dlmgr_done_empty_hint)
 
         // btn1 改成"切换布局"按钮 —— 循环 LIST → GRID → COMPACT。
         // 用户首次发现这个按钮会顺便看到 toast 提示当前模式。
@@ -177,14 +179,35 @@ class DoneListV3Fragment : Fragment() {
                 // destructive 操作前必须确认。文案明确告知"文件不会被删除"，避免
                 // 用户因恐慌而不敢清理记录。
                 showDeleteConfirmDialog(R.string.dlmgr_clear_done_title) {
+                    val appCtx = requireContext().applicationContext
                     viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                        runCatching { dao.deleteAllDownload() }
+                        var firstError: Throwable? = null
+                        try {
+                            dao.deleteAllDownload()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            timber.log.Timber.tag("DoneListV3").w(t, "deleteAllDownload failed")
+                            firstError = firstError ?: t
+                        }
                         ManagerReactive.pokeDoneTable()
-                        // 顺手清掉 download_queue 里的 SUCCESS 行 —— 数字已经不依赖
-                        // 这张表了(改为 illust_download_table 分组数),但 SUCCESS 行
-                        // 也是历史垃圾,跟着一起清。
-                        runCatching { queueDao.deleteByStatus(QueueStatus.SUCCESS) }
+                        try {
+                            // 顺手清掉 download_queue 里的 SUCCESS 行 —— 数字已经不依赖
+                            // 这张表了(改为 illust_download_table 分组数),但 SUCCESS 行
+                            // 也是历史垃圾,跟着一起清。
+                            queueDao.deleteByStatus(QueueStatus.SUCCESS)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            timber.log.Timber.tag("DoneListV3").w(t, "deleteByStatus SUCCESS failed")
+                            firstError = firstError ?: t
+                        }
                         queueDownloadManager.queueListInvalidations.tryEmit(Unit)
+                        firstError?.let { err ->
+                            Toaster.showShort(
+                                appCtx.getString(R.string.msg_operation_fail, err.message ?: err.javaClass.simpleName),
+                            )
+                        }
                     }
                 }
             }
@@ -201,7 +224,7 @@ class DoneListV3Fragment : Fragment() {
         //    高频无效唤醒。
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                runDoneListFlow(empty, list)
+                runDoneListFlow(empty, emptyTitle, emptyHint, list)
             }
         }
 
@@ -258,7 +281,12 @@ class DoneListV3Fragment : Fragment() {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun runDoneListFlow(empty: View, list: RecyclerView) {
+    private suspend fun runDoneListFlow(
+        empty: View,
+        emptyTitle: TextView,
+        emptyHint: TextView,
+        list: RecyclerView,
+    ) {
         try {
             sharedVm.selectedTab.map { it == 2 }.distinctUntilChanged().flatMapLatest { isDoneTab ->
                 if (!isDoneTab) {
@@ -268,7 +296,7 @@ class DoneListV3Fragment : Fragment() {
                     hasMorePages = false
                     isRefreshingPage = false
                     if (needsOffscreenCountSync) {
-                        flow<DonePage> {
+                        flow<Result<DonePage>> {
                             sharedVm.doneSearchQuery.first { it == null }
                             sharedVm.refreshDoneCardCount()
                             needsOffscreenCountSync = false
@@ -292,7 +320,7 @@ class DoneListV3Fragment : Fragment() {
                         }
                         if (query == "") {
                             isRefreshingPage = false
-                            flowOf(DonePage(emptyList(), 0, 0))
+                            flowOf(Result.success(DonePage(emptyList(), 0, 0)))
                         } else {
                             ManagerReactive.doneTableInvalidations.map {
                                 pageGeneration++
@@ -302,15 +330,32 @@ class DoneListV3Fragment : Fragment() {
                                 needsOffscreenCountSync = true
                                 val limit = maxOf(PAGE_SIZE, nextPageOffset)
                                 withContext(Dispatchers.IO) {
-                                    runCatching { readDonePage(query, limit, 0) }
-                                        .getOrDefault(DonePage(emptyList(), 0, 0))
+                                    try {
+                                        Result.success(readDonePage(query, limit, 0))
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (t: Throwable) {
+                                        timber.log.Timber.tag("DoneListV3").w(t, "readDonePage failed")
+                                        Result.failure(t)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }.collect { page ->
+            }.collect { result ->
                 isRefreshingPage = false
+                val page = result.getOrElse { err ->
+                    if (loadedGroups.isEmpty()) {
+                        emptyTitle.text = getString(R.string.msg_load_fail)
+                        emptyHint.text = err.message ?: err.javaClass.simpleName
+                        empty.visibility = View.VISIBLE
+                    }
+                    Toaster.showShort(
+                        getString(R.string.msg_operation_fail, err.message ?: err.javaClass.simpleName),
+                    )
+                    return@collect
+                }
                 if (sharedVm.doneSearchQuery.value == null) {
                     needsOffscreenCountSync = false
                 }
@@ -318,6 +363,8 @@ class DoneListV3Fragment : Fragment() {
                 loadedGroups.addAll(page.groups)
                 nextPageOffset = page.rowsRead
                 hasMorePages = page.rowsRead >= PAGE_SIZE && page.rowsRead < page.total
+                emptyTitle.text = getString(R.string.dlmgr_done_empty_title)
+                emptyHint.text = getString(R.string.dlmgr_done_empty_hint)
                 empty.visibility = if (page.groups.isEmpty()) View.VISIBLE else View.GONE
                 sharedVm.publishDoneCardCount(page.total)
                 submitDoneGroups(list)
@@ -349,8 +396,18 @@ class DoneListV3Fragment : Fragment() {
         val offset = nextPageOffset
         loadNextPageJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val page = withContext(Dispatchers.IO) {
-                    runCatching { readDonePage(query, PAGE_SIZE, offset) }.getOrNull()
+                val page = try {
+                    withContext(Dispatchers.IO) { readDonePage(query, PAGE_SIZE, offset) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    timber.log.Timber.tag("DoneListV3").w(t, "loadNextPage failed")
+                    if (isAdded) {
+                        Toaster.showShort(
+                            getString(R.string.msg_operation_fail, t.message ?: t.javaClass.simpleName),
+                        )
+                    }
+                    null
                 }
                 if (page != null && generation == pageGeneration && query == sharedVm.doneSearchQuery.value) {
                     val existingKeys = loadedGroups.mapTo(HashSet(loadedGroups.size)) { it.key }
@@ -378,12 +435,24 @@ class DoneListV3Fragment : Fragment() {
      */
     private fun triggerExport() {
         viewLifecycleOwner.lifecycleScope.launch {
-            val urls = withContext(Dispatchers.IO) {
-                val rows = runCatching { dao.getAll(EXPORT_HARD_CAP, 0) }.getOrDefault(emptyList())
-                groupByIllust(rows).flatMap { g ->
-                    if (g.isNovel) return@flatMap emptyList()
-                    g.parsedIllust?.let { originalUrlsOf(it) } ?: emptyList()
+            val urls = try {
+                withContext(Dispatchers.IO) {
+                    val rows = dao.getAll(EXPORT_HARD_CAP, 0)
+                    groupByIllust(rows).flatMap { g ->
+                        if (g.isNovel) return@flatMap emptyList()
+                        g.parsedIllust?.let { originalUrlsOf(it) } ?: emptyList()
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                timber.log.Timber.tag("DoneListV3").w(t, "triggerExport failed")
+                if (isAdded) {
+                    Toaster.showShort(
+                        getString(R.string.msg_operation_fail, t.message ?: t.javaClass.simpleName),
+                    )
+                }
+                return@launch
             }
             DownloadExportLinks.present(this@DoneListV3Fragment, urls)
         }

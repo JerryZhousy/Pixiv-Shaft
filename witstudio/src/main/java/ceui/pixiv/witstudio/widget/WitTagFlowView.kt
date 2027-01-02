@@ -72,6 +72,17 @@ public open class WitTagFlowView @JvmOverloads public constructor(
     private var pendingSelection: Set<String>? = null
     private val selection = linkedSetOf<String>()
     private val itemViews = linkedMapOf<View, WitTagItem>()
+    private val poolableViews = HashSet<View>()
+    private val recycledTextChips = ArrayDeque<TextView>()
+    private val chipAccessibilityDelegate = object : AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            info.isCheckable = maxSelectCount != 0
+            val item = itemViews[host]
+            info.isChecked = item != null && item.key in selection
+        }
+    }
+    private var deferRenderDepth = 0
     private var input: EditText? = null
 
     public var onTagClick: ((name: String) -> Unit)? = null
@@ -197,6 +208,22 @@ public open class WitTagFlowView @JvmOverloads public constructor(
         setItems(names.map { WitTagItem(it, it) })
     }
 
+    /**
+     * 批量更新显示配置与条目，只在结束时执行一次 [renderItems]，避免列表复用绑定时
+     * 每个属性 setter 各自触发一次全量重建。
+     */
+    public fun batchUpdate(block: WitTagFlowView.() -> Unit) {
+        deferRenderDepth++
+        try {
+            block()
+        } finally {
+            deferRenderDepth--
+            if (deferRenderDepth == 0) {
+                renderItems()
+            }
+        }
+    }
+
     public open fun setItems(values: List<WitTagItem>) {
         val grew = values.size > items.size
         items = values.toList()
@@ -204,7 +231,9 @@ public open class WitTagFlowView @JvmOverloads public constructor(
         val requested = pendingSelection ?: selection.toSet()
         if (items.isNotEmpty()) pendingSelection = null
         replaceSelection(requested)
-        renderItems()
+        if (deferRenderDepth == 0) {
+            renderItems()
+        }
         if (grew) {
             (parent as? HorizontalScrollView)?.let { hsv ->
                 hsv.post { hsv.fullScroll(if (layoutDirection == LAYOUT_DIRECTION_RTL) FOCUS_LEFT else FOCUS_RIGHT) }
@@ -238,7 +267,9 @@ public open class WitTagFlowView @JvmOverloads public constructor(
 
     private fun invalidateItems() {
         signature = null
-        renderItems()
+        if (deferRenderDepth == 0) {
+            renderItems()
+        }
     }
 
     /**
@@ -265,7 +296,11 @@ public open class WitTagFlowView @JvmOverloads public constructor(
         signature = next
         // 不 detach 编辑器：保住焦点、反向选区、composing 文本与用户隐藏的键盘。
         for (i in childCount - 1 downTo 0) {
-            if (!showRemoveIcon || getChildAt(i) !== input) removeViewAt(i)
+            val child = getChildAt(i)
+            if (!showRemoveIcon || child !== input) {
+                removeViewAt(i)
+                recycleChipIfPoolable(child)
+            }
         }
         itemViews.clear()
         val visible = if (maxTags > 0) items.take(maxTags) else items
@@ -285,24 +320,19 @@ public open class WitTagFlowView @JvmOverloads public constructor(
                 applyTouchScale(view)
             }
             view.isFocusable = true
-            view.setAccessibilityDelegate(object : AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.isCheckable = maxSelectCount != 0
-                    info.isChecked = item.key in selection
-                }
-            })
+            view.accessibilityDelegate = chipAccessibilityDelegate
             itemViews[view] = item
             addView(view)
         }
         val overflowCount = items.size - visible.size
         val actionText = overflowActionText ?: if (overflowCount > 0) "+$overflowCount" else null
         if (actionText != null) {
-            val action = newText(actionText, palette).apply {
+            val action = obtainTextChip(actionText, palette).apply {
                 setTextColor(if (onOverflowClick != null || onOverflowLongClick != null) palette.textAccent else palette.textSecondary)
                 background = chipBackground(palette, touchEdge)
                 layoutParams = chipLayoutParams(true, touchEdge)
                 if (onOverflowClick != null || onOverflowLongClick != null) {
+                    isFocusable = true
                     overflowActionIcon?.let { setLeadingIcon(this, it, palette) }
                     if (onOverflowClick != null) {
                         setOnClickListener { onOverflowClick?.invoke() }
@@ -314,6 +344,10 @@ public open class WitTagFlowView @JvmOverloads public constructor(
                         }
                     }
                     applyTouchScale(this)
+                } else {
+                    isClickable = false
+                    isLongClickable = false
+                    isFocusable = false
                 }
             }
             addView(action)
@@ -330,19 +364,24 @@ public open class WitTagFlowView @JvmOverloads public constructor(
     private fun createItem(item: WitTagItem, position: Int, palette: V3Palette, translationColor: Int): View {
         val suffix = if (showTranslation && !item.translation.isNullOrBlank()) "  ${item.translation}" else ""
         val text = (if (showHashPrefix) "# " else "") + item.name + suffix
-        val label = newText(
+        val labelText: CharSequence = if (suffix.isNotEmpty()) {
             SpannableString(text).apply {
-                if (suffix.isNotEmpty()) {
-                    setSpan(
-                        ForegroundColorSpan(translationColor),
-                        length - suffix.length,
-                        length,
-                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
-                }
-            },
-            palette
-        )
+                setSpan(
+                    ForegroundColorSpan(translationColor),
+                    length - suffix.length,
+                    length,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        } else {
+            text
+        }
+        val canPool = item.removeDescription == null && !showRemoveIcon
+        val label = if (canPool) {
+            obtainTextChip(labelText, palette)
+        } else {
+            newText(labelText, palette)
+        }
         if (item.leadingIcon != 0) setLeadingIcon(label, item.leadingIcon, palette)
         if (item.removeDescription != null) {
             // 历史记录删除是独立按钮；正文搜索和长按菜单不抢它的事件。
@@ -400,29 +439,64 @@ public open class WitTagFlowView @JvmOverloads public constructor(
         return label
     }
 
-    private fun newText(text: CharSequence, palette: V3Palette): TextView = TextView(context).apply {
-        this.text = text
-        textSize = if (compact) 11.5f else 13f
-        WitTagStyle.applyText(this, palette)
-        setTextColor(palette.textTag)
-        // 输入框内的标签沿用按内容测量的高度，避免 48dp 下限撑大整个搜索栏。
-        // 紧凑列表同样保持原有密度；普通标签的 48dp 只是热区，多出的部分落在透明上下沿。
-        minHeight = if (compact || showRemoveIcon) 0 else 48.dp
-        gravity = Gravity.CENTER_VERTICAL
-        // 带透明沿的普通标签内边距取 6dp：中文回退字体行高约 20dp，单行正好落在 48dp 热区、32dp 可见胶囊；
-        // 换行后文字与胶囊上下仍留 6dp。
-        val vertical = when {
-            compact -> 4.dp
-            touchEdge > 0 -> 6.dp + touchEdge
-            else -> 7.dp
-        }
-        setPaddingRelative(
-            if (compact) 10.dp else 14.dp,
-            vertical,
-            if (compact) 10.dp else 14.dp,
-            vertical
-        )
+    private fun obtainTextChip(text: CharSequence, palette: V3Palette): TextView {
+        val recycled = recycledTextChips.removeLastOrNull()
+        val view = recycled ?: TextView(context).also { poolableViews.add(it) }
+        return configureTextChip(view, text, palette)
     }
+
+    private fun recycleChipIfPoolable(child: View) {
+        if (child !is TextView || child !in poolableViews) return
+        if (recycledTextChips.size >= MAX_POOLED_CHIPS) {
+            poolableViews.remove(child)
+            return
+        }
+        child.animate().cancel()
+        child.scaleX = 1f
+        child.scaleY = 1f
+        child.isActivated = false
+        child.isSelected = false
+        child.isClickable = false
+        child.isLongClickable = false
+        child.isFocusable = false
+        child.setOnClickListener(null)
+        child.setOnLongClickListener(null)
+        child.setOnTouchListener(null)
+        child.accessibilityDelegate = null
+        child.setCompoundDrawablesRelative(null, null, null, null)
+        child.compoundDrawablePadding = 0
+        child.background = null
+        child.contentDescription = null
+        recycledTextChips.addLast(child)
+    }
+
+    private fun newText(text: CharSequence, palette: V3Palette): TextView =
+        configureTextChip(TextView(context), text, palette)
+
+    private fun configureTextChip(view: TextView, text: CharSequence, palette: V3Palette): TextView =
+        view.apply {
+            this.text = text
+            textSize = if (compact) 11.5f else 13f
+            WitTagStyle.applyText(this, palette)
+            setTextColor(palette.textTag)
+            // 输入框内的标签沿用按内容测量的高度，避免 48dp 下限撑大整个搜索栏。
+            // 紧凑列表同样保持原有密度；普通标签的 48dp 只是热区，多出的部分落在透明上下沿。
+            minHeight = if (compact || showRemoveIcon) 0 else 48.dp
+            gravity = Gravity.CENTER_VERTICAL
+            // 带透明沿的普通标签内边距取 6dp：中文回退字体行高约 20dp，单行正好落在 48dp 热区、32dp 可见胶囊；
+            // 换行后文字与胶囊上下仍留 6dp。
+            val vertical = when {
+                compact -> 4.dp
+                touchEdge > 0 -> 6.dp + touchEdge
+                else -> 7.dp
+            }
+            setPaddingRelative(
+                if (compact) 10.dp else 14.dp,
+                vertical,
+                if (compact) 10.dp else 14.dp,
+                vertical
+            )
+        }
 
     private fun chipBackground(palette: V3Palette, edge: Int): Drawable {
         val pill = WitTagStyle.background(palette, resources.displayMetrics.density)
@@ -589,4 +663,8 @@ public open class WitTagFlowView @JvmOverloads public constructor(
         val wrap: Int,
         val boost: Float,
     )
+
+    private companion object {
+        private const val MAX_POOLED_CHIPS = 24
+    }
 }

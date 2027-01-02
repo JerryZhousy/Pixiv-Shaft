@@ -367,6 +367,19 @@ public class V3Palette @JvmOverloads public constructor(
     // ── companion ───────────────────────────────────────────────────
     public companion object {
 
+        private const val MAX_CACHE_SIZE = 32
+
+        private data class CacheKey(
+            @ColorInt val primary: Int,
+            val isDark: Boolean,
+            val boostBits: Int,
+        )
+
+        private val paletteCache = object : LinkedHashMap<CacheKey, V3Palette>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, V3Palette>?): Boolean =
+                size > MAX_CACHE_SIZE
+        }
+
         /** Resolve the palette from the current theme's colorPrimary */
         @JvmStatic
         public fun from(context: Context): V3Palette {
@@ -377,7 +390,13 @@ public class V3Palette @JvmOverloads public constructor(
             val nightMode = context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK
             val isDark = nightMode == Configuration.UI_MODE_NIGHT_YES
-            return V3Palette(primary, isDark, V3TagLegibility.boostFor(isDark))
+            val boost = V3TagLegibility.boostFor(isDark)
+            val normalizedBoost = if (boost == 0f) 0f else boost
+            val key = CacheKey(primary, isDark, normalizedBoost.toRawBits())
+            synchronized(paletteCache) {
+                paletteCache[key]?.let { return it }
+                return V3Palette(primary, isDark, normalizedBoost).also { paletteCache[key] = it }
+            }
         }
 
         @JvmStatic

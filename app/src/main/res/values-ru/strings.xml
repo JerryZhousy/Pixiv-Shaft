@@ -1832,6 +1832,8 @@
     <string name="dlmgr_queue_action_pause">Пауза</string>
     <string name="dlmgr_queue_action_resume">Продолжить</string>
     <string name="dlmgr_queue_action_retry_failed">Повторить ошибки</string>
+    <string name="dlmgr_queue_retried_n">Повторно поставлено в очередь задач с ошибкой: %1$d</string>
+    <string name="dlmgr_queue_no_failed">Нет задач с ошибками</string>
     <string name="dlmgr_queue_action_clear_all">Очистить всё</string>
     <string name="dlmgr_queue_open_unavailable">Для этой задачи пока нет метаданных. Нажмите ещё раз после обработки</string>
     <string name="dlmgr_active_empty_title">Нет активных загрузок</string>

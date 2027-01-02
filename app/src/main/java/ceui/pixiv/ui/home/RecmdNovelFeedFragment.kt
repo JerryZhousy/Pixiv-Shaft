@@ -33,10 +33,12 @@ import ceui.pixiv.ui.common.NovelMuteStore
 import ceui.pixiv.ui.common.openNovelDetail
 import ceui.pixiv.ui.common.showNovelCardMenu
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
+import ceui.pixiv.utils.applyHardwareCenterCropThumbnail
 import ceui.pixiv.utils.ppppx
 import ceui.pixiv.utils.setOnClick
 import ceui.pixiv.witstudio.haptic.WitHaptics
-import com.bumptech.glide.Glide
+import com.bumptech.glide.RequestManager
+import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 
 private val PAYLOAD_RANK_TITLE = Any()
 private val PAYLOAD_RANK_PROGRESS = Any()
@@ -138,6 +140,7 @@ class RecmdNovelFeedFragment : NovelFeedFragment() {
         cell.binding.ranking.tag = batchKey
         cell.binding.ranking.adapter = RecmdNovelRankAdapter(
             novels = novels,
+            glide = novelGlide,
             titleOf = { novelDisplayTitle(it.title) },
             onClickNovel = { novelId -> openNovelDetail(novelId) },
             onLongClickNovel = { novel ->
@@ -219,10 +222,14 @@ class NovelRankPreviewHeaderItem(val rankNovels: List<Novel>) : FeedItem {
  */
 private class RecmdNovelRankAdapter(
     private val novels: List<Novel>,
+    private val glide: RequestManager,
     private val titleOf: (Novel) -> String,
     private val onClickNovel: (Long) -> Unit,
     private val onLongClickNovel: (Novel) -> Unit,
 ) : RecyclerView.Adapter<RecmdNovelRankAdapter.VH>() {
+
+    private val cardSizePx = 180.ppppx
+    private val avatarSizePx = 20.ppppx
 
     class VH(val binding: RecyRankNovelHorizontalBinding) : RecyclerView.ViewHolder(binding.root)
 
@@ -266,16 +273,47 @@ private class RecmdNovelRankAdapter(
         b.readingProgress.setProgress(
             ReaderProgressStore.peekReadingPercent(novel.id, novel.text_length)
         )
-        Glide.with(ctx).load(GlideUtil.getUrl(novel.image_urls?.medium))
-            .placeholder(R.color.v3_surface_2).into(b.illustImage)
-        // 头像总是 into（不套 ?.let）：user 为 null 时 getUrl(null) 走占位，清掉复用卡的旧头像残影
-        Glide.with(ctx).load(GlideUtil.getUrl(novel.user?.profile_image_urls?.medium))
-            .placeholder(R.color.v3_surface_2).into(b.userHead)
+        val coverUrl = GlideUtil.getUrl(novel.image_urls?.medium)
+        val coverKey = coverUrl?.cacheKey ?: EMPTY_IMAGE_KEY
+        if (b.illustImage.tag != coverKey) {
+            b.illustImage.tag = coverKey
+            if (coverUrl == null) {
+                glide.clear(b.illustImage)
+                b.illustImage.setImageResource(R.color.v3_surface_2)
+            } else {
+                glide.load(coverUrl)
+                    .override(cardSizePx, cardSizePx)
+                    .applyHardwareCenterCropThumbnail(true)
+                    .placeholder(R.color.v3_surface_2)
+                    .transition(DrawableTransitionOptions.withCrossFade())
+                    .into(b.illustImage)
+            }
+        }
+        // 头像总是处理 null 分支：清掉复用卡的旧头像残影并回填占位底色
+        val headUrl = GlideUtil.getUrl(novel.user?.profile_image_urls?.medium)
+        val headKey = headUrl?.cacheKey ?: EMPTY_IMAGE_KEY
+        if (b.userHead.tag != headKey) {
+            b.userHead.tag = headKey
+            if (headUrl == null) {
+                glide.clear(b.userHead)
+                b.userHead.setImageResource(R.color.v3_surface_2)
+            } else {
+                glide.load(headUrl)
+                    .override(avatarSizePx, avatarSizePx)
+                    .applyHardwareCenterCropThumbnail(true)
+                    .placeholder(R.color.v3_surface_2)
+                    .into(b.userHead)
+            }
+        }
         b.root.setOnClick { onClickNovel(novel.id) }
         b.root.setOnLongClickListener {
             WitHaptics.prepareLongClick(it)
             onLongClickNovel(novel)
             true
         }
+    }
+
+    private companion object {
+        private val EMPTY_IMAGE_KEY = Any()
     }
 }

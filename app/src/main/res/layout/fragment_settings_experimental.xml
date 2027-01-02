@@ -108,7 +108,7 @@
 
                 <LinearLayout
                     style="@style/M3SetTexts"
-                    android:layout_marginEnd="96dp">
+                    android:layout_marginEnd="112dp">
 
                     <TextView
                         style="@style/M3SetTitle"
@@ -122,14 +122,16 @@
 
                 <ImageView
                     android:id="@+id/log_file_share"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:layout_centerVertical="true"
-                    android:layout_marginEnd="12dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_toStartOf="@id/log_file_enable"
+                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:clickable="true"
                     android:contentDescription="@string/setting_log_file_share"
                     android:focusable="true"
+                    android:padding="12dp"
                     android:src="@drawable/ic_share_black_24dp"
                     app:tint="@color/v3_text_1" />
 

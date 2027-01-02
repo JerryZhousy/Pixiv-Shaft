@@ -405,8 +405,8 @@ class CommentsFragment : FeedFragment(R.layout.fragment_comments_feed), CommentA
     private fun translateCommentInline(text: String, comment: Comment, parentCommentId: Long) {
         val src = text.trim()
         if (src.isEmpty()) return
-        Common.showToast(R.string.string_translating)
         if (!translatingCommentIds.add(comment.id)) return
+        Common.showToast(R.string.string_translating)
         launchSuspend {
             try {
                 val result = translateTextOrPrompt(src) ?: return@launchSuspend

@@ -229,7 +229,7 @@
     <string name="operate_success">Success</string>
     <string name="save">save</string>
     <string name="add">Add to</string>
-    <string name="how_many_novels" tools:ignore="PluralsCandidate">A work %d, %d characters, reading requires: %d hours %d minute</string>
+    <string name="how_many_novels" tools:ignore="PluralsCandidate">%d works, %d characters, est. reading time: %d hr %d min</string>
     <string name="file_path">path:</string>
     <string name="add_account">Add accounts</string>
     <string name="read_latest_episode">Read latest episode</string>
@@ -343,7 +343,7 @@
     <string name="string_111">Mute setting</string>
     <string name="string_112">View comments</string>
     <string name="string_120">copy</string>
-    <string name="string_122">Collect</string>
+    <string name="string_122">Bookmark</string>
     <string name="string_124">Day list</string>
     <string name="string_125">weekly</string>
     <string name="string_126">per month</string>
@@ -1820,6 +1820,8 @@
     <string name="dlmgr_queue_action_pause">Pause</string>
     <string name="dlmgr_queue_action_resume">Resume</string>
     <string name="dlmgr_queue_action_retry_failed">Retry failed</string>
+    <string name="dlmgr_queue_retried_n">Re-queued %1$d failed tasks</string>
+    <string name="dlmgr_queue_no_failed">No failed tasks</string>
     <string name="dlmgr_queue_action_clear_all">Clear all</string>
     <string name="dlmgr_queue_open_unavailable">This task has no metadata yet. Tap again after it is processed</string>
     <string name="dlmgr_active_empty_title">No active downloads</string>

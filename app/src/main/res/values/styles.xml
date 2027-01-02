@@ -24,7 +24,7 @@
         <item name="shaftToolbarSegmentTrack">#33FFFFFF</item>
         <item name="shaftToolbarSegmentPillStroke">@android:color/transparent</item>
         <item name="shaftToolbarSegmentUnselectedText">@android:color/white</item>
-        <item name="shaftToolbarSearchBg">@color/white</item>
+        <item name="shaftToolbarSearchBg">@color/fragment_center</item>
         <item name="shaftToolbarSearchStroke">@android:color/transparent</item>
         <!-- 布局里的 RecyclerView 统一带「滑到边缘轻震」（#1193），见 ShaftViewInflater -->
         <item name="viewInflaterClass">ceui.pixiv.widgets.ShaftViewInflater</item>

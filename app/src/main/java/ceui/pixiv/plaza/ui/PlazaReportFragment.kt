@@ -21,6 +21,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
@@ -28,6 +29,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import ceui.lisa.R
 import ceui.pixiv.chat.base.launchSuspend
+import ceui.pixiv.panel.WindowSoftInputModeLease
 import ceui.pixiv.witstudio.theme.*
 import ceui.pixiv.witstudio.theme.V3Palette
 import com.bumptech.glide.Glide
@@ -43,6 +45,7 @@ import com.bumptech.glide.Glide
  */
 class PlazaReportFragment : Fragment(R.layout.fragment_plaza_shell) {
     private val model: PlazaModerationModel by viewModels()
+    private var softInputLease: WindowSoftInputModeLease.Handle? = null
     private val picker = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris ->
         val resolver = context?.applicationContext?.contentResolver ?: return@registerForActivityResult
         uris.take(3).forEach { uri ->
@@ -264,6 +267,19 @@ class PlazaReportFragment : Fragment(R.layout.fragment_plaza_shell) {
         }.apply { id = R.id.plaza_report_submit_button; minHeight = ctx.dp(52); textSize = 15f }
         add(footer, submit, 8)
         page.addView(footer, LinearLayout.LayoutParams(-1, -2))
+        ViewCompat.setOnApplyWindowInsetsListener(page) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(bars.bottom, ime.bottom)
+            page.setPadding(bars.left, 0, bars.right, 0)
+            footer.setPadding(ctx.dp(20), ctx.dp(12), ctx.dp(20), ctx.dp(16) + bottomInset)
+            windowInsets
+        }
+        if (page.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(page)
+        }
 
         val back = object : OnBackPressedCallback(model.state.value.busy) {
             override fun handleOnBackPressed() { status.text = getString(R.string.plaza_report_sending) }
@@ -400,5 +416,24 @@ class PlazaReportFragment : Fragment(R.layout.fragment_plaza_shell) {
         }
         render(model.state.value)
         launchSuspend { model.state.collect(::render) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (softInputLease == null) {
+            softInputLease = WindowSoftInputModeLease.acquireAdjustResize(requireActivity().window)
+        }
+    }
+
+    override fun onPause() {
+        softInputLease?.release()
+        softInputLease = null
+        super.onPause()
+    }
+
+    override fun onDestroyView() {
+        softInputLease?.release()
+        softInputLease = null
+        super.onDestroyView()
     }
 }

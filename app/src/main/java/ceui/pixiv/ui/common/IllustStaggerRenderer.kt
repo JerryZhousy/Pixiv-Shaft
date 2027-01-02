@@ -167,11 +167,11 @@ internal fun IllustFeedFragment.staggerIllustRenderer(traceImages: Boolean = fal
                 // 乐观重绑要等 ListAdapter 后台 diff 落地（至少 1~2 帧，大列表更久），
                 // 静态爱心必须当帧先切到目标态：否则爆发动画开头几帧红心还小，
                 // 底下过期的白色空心心会从边缘漏出来；随后的 payload 重绑是幂等兜底
-                renderLikeState(cell.binding.likeButton, willBookmark)
+                renderLikeState(cell.binding, willBookmark)
                 if (willBookmark) {
                     playLikeBurst(cell.binding)
                 } else {
-                    playUnlikeShrink(cell.binding.likeButton)
+                    playUnlikeShrink(cell.binding)
                 }
             }
             // 爱心长按 → 按标签收藏（对齐 IAdapter）
@@ -229,7 +229,7 @@ internal fun IllustFeedFragment.staggerIllustRenderer(traceImages: Boolean = fal
             }
             if (known) {
                 if (payloads.any { it === PAYLOAD_ILLUST_LIKE_CHANGED }) {
-                    renderLikeState(cell.binding.likeButton, cell.item.illust.is_bookmarked == true)
+                    renderLikeState(cell.binding, cell.item.illust.is_bookmarked == true)
                 }
                 val hasSpoilerPayload = payloads.any { it === PAYLOAD_ILLUST_SPOILER_CHANGED }
                 val hasFollowMarkerPayload = payloads.any { it === PAYLOAD_ILLUST_FOLLOW_MARKER_CHANGED }
@@ -324,7 +324,7 @@ internal fun IllustFeedFragment.staggerIllustRenderer(traceImages: Boolean = fal
         )
         // 全量绑定可能是复用的卡换了条目：上一条残留的爆发动画/缩放必须清干净
         resetLikeAnim(cell.binding)
-        renderLikeState(cell.binding.likeButton, cell.item.illust.is_bookmarked == true)
+        renderLikeState(cell.binding, cell.item.illust.is_bookmarked == true)
         // 放在最后：这一步会按屏蔽态覆盖上面那批角标行 / 爱心 / 快照标记 / 关注边框的可见性
         applyIllustSpoilerMask(
             cell.binding,
@@ -672,18 +672,23 @@ private val SHARED_STAGGER_IMAGE_LISTENER = object : RequestListener<Drawable> {
 }
 
 /** 未收藏 = 白色空心描边爱心，已收藏 = 红色实心爱心（图上永远配深色圆底座）。 */
-internal fun renderLikeState(button: ImageView, liked: Boolean) {
-    if (button.getTag(R.id.like_button) == liked) return
-    button.setTag(R.id.like_button, liked)
-    button.setImageResource(
+internal fun renderLikeState(binding: RecyIllustStaggerBinding, liked: Boolean) {
+    val container = binding.likeButton
+    if (container.getTag(R.id.like_button) == liked) return
+    container.setTag(R.id.like_button, liked)
+    val icon = binding.likeIcon
+    icon.setImageResource(
         if (liked) R.drawable.ic_like_heart_fill else R.drawable.ic_like_heart_outline
     )
-    button.imageTintList = ColorStateList.valueOf(
+    icon.imageTintList = ColorStateList.valueOf(
         if (liked) {
-            ContextCompat.getColor(button.context, R.color.has_bookmarked)
+            ContextCompat.getColor(icon.context, R.color.has_bookmarked)
         } else {
             Color.WHITE
         }
+    )
+    container.contentDescription = container.context.getString(
+        if (liked) R.string.event_verb_unbookmark else R.string.reader_desc_bookmark
     )
 }
 
@@ -768,12 +773,13 @@ private fun playLikeBurst(binding: RecyIllustStaggerBinding) {
 }
 
 /** 取消收藏：静态爱心一个干脆的回弹缩放，不放烟花；触感同一套两段，轻一档。 */
-private fun playUnlikeShrink(button: ImageView) {
-    playToggleHaptic(button, false)
-    button.animate().cancel()
-    button.scaleX = 0.6f
-    button.scaleY = 0.6f
-    button.animate()
+private fun playUnlikeShrink(binding: RecyIllustStaggerBinding) {
+    playToggleHaptic(binding.likeButton, false)
+    val icon = binding.likeIcon
+    icon.animate().cancel()
+    icon.scaleX = 0.6f
+    icon.scaleY = 0.6f
+    icon.animate()
         .scaleX(1f)
         .scaleY(1f)
         .setDuration(280L)
@@ -786,7 +792,7 @@ private fun resetLikeAnim(binding: RecyIllustStaggerBinding) {
         anim.cancelAnimation()
         anim.isVisible = false
     }
-    binding.likeButton.animate().cancel()
-    binding.likeButton.scaleX = 1f
-    binding.likeButton.scaleY = 1f
+    binding.likeIcon.animate().cancel()
+    binding.likeIcon.scaleX = 1f
+    binding.likeIcon.scaleY = 1f
 }

@@ -1849,6 +1849,8 @@
     <string name="dlmgr_queue_action_pause">Jeda</string>
     <string name="dlmgr_queue_action_resume">Lanjutkan</string>
     <string name="dlmgr_queue_action_retry_failed">Coba ulang yang gagal</string>
+    <string name="dlmgr_queue_retried_n">%1$d tugas gagal dimasukkan kembali ke antrean</string>
+    <string name="dlmgr_queue_no_failed">Tidak ada tugas yang gagal</string>
     <string name="dlmgr_queue_action_clear_all">Kosongkan semua</string>
     <string name="dlmgr_queue_open_unavailable">Tugas ini belum punya metadata, ketuk lagi setelah diproses</string>
     <string name="dlmgr_active_empty_title">Tidak ada unduhan yang berjalan</string>

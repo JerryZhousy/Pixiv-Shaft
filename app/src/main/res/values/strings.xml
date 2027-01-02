@@ -2002,6 +2002,8 @@
     <string name="dlmgr_queue_action_pause">暂停</string>
     <string name="dlmgr_queue_action_resume">继续</string>
     <string name="dlmgr_queue_action_retry_failed">重试失败</string>
+    <string name="dlmgr_queue_retried_n">已重新排队 %1$d 项失败任务</string>
+    <string name="dlmgr_queue_no_failed">没有失败的任务</string>
     <string name="dlmgr_queue_action_clear_all">清空全部</string>
     <string name="dlmgr_queue_open_unavailable">该任务暂无元数据，待处理后再点击</string>
 

@@ -32,6 +32,7 @@ import ceui.pixiv.ui.common.viewBinding
 import ceui.pixiv.utils.pinHostGlide
 import ceui.pixiv.utils.ppppx
 import ceui.pixiv.utils.setOnClick
+import ceui.pixiv.witstudio.haptic.WitHaptics
 import com.bumptech.glide.Glide
 import com.bumptech.glide.RequestManager
 import java.util.Locale
@@ -82,8 +83,18 @@ class NovelMarkersFeedFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
         inflate = RecyNovelMarkersBinding::inflate,
         // 点击监听只在 onCreate 注册一次，绑定时零 lambda 分配；点击那一刻读 cell.item 拿当下条目。
         create = { cell ->
-            cell.binding.root.setOnClick { openNovel(cell.item.marker) }
-            cell.binding.cover.setOnClick { openCover(cell.item.marker) }
+            cell.binding.root.setOnClick { cell.itemOrNull?.let { openNovel(it.marker) } }
+            // 点击封面打开小说（避免误触大图）；长按封面查看封面大图。
+            cell.binding.cover.setOnClick { cell.itemOrNull?.let { openNovel(it.marker) } }
+            cell.binding.cover.setOnLongClickListener { v ->
+                val marker = cell.itemOrNull?.marker ?: return@setOnLongClickListener false
+                val cover = marker.novel.image_urls?.findMaxSizeUrl()?.takeIf { it.isNotBlank() }
+                    ?: return@setOnLongClickListener false
+                if (cover.contains("/common/images/novel_thumb/")) return@setOnLongClickListener false
+                WitHaptics.prepareLongClick(v)
+                openCover(marker)
+                true
+            }
             cell.binding.userHead.setOnClick { openUser(cell.item.marker) }
             cell.binding.author.setOnClick { openUser(cell.item.marker) }
             cell.binding.series.setOnClick { openSeries(cell.item.marker) }
@@ -135,11 +146,12 @@ class NovelMarkersFeedFragment : FeedFragment(R.layout.fragment_toolbar_feed) {
         startActivity(intent)
     }
 
-    /** 封面点击：看大图（原图 URL 走图片详情）。 */
+    /** 封面长按：看大图（原图 URL 走图片详情）。 */
     private fun openCover(marker: MarkedNovelItem) {
+        val cover = marker.novel.image_urls?.findMaxSizeUrl()?.takeIf { it.isNotBlank() } ?: return
+        val glideUrl = GlideUtil.getUrl(cover) ?: return
         val intent = Intent(requireContext(), TemplateActivity::class.java)
-        val cover = marker.novel.image_urls?.findMaxSizeUrl() ?: return
-        intent.putExtra(Params.URL, GlideUtil.getUrl(cover).toStringUrl())
+        intent.putExtra(Params.URL, glideUrl.toStringUrl())
         intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.IMAGE_DETAIL.key)
         startActivity(intent)
     }

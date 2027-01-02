@@ -214,11 +214,20 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
             )
         val btnAi = findViewById<View>(R.id.btn_ai_menu)
         val fabBarView = findViewById<View>(R.id.fab_bar)
+        val btnAiBaseEndMargin = (btnAi.layoutParams as FrameLayout.LayoutParams).marginEnd
         ViewCompat.setOnApplyWindowInsetsListener(btnAi) { v, windowInsets ->
-            val statusBarHeight = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val endInset = if (v.layoutDirection == View.LAYOUT_DIRECTION_RTL) insets.left else insets.right
             val lp = v.layoutParams as FrameLayout.LayoutParams
-            lp.topMargin = statusBarHeight + 8
-            v.layoutParams = lp
+            val targetTop = insets.top + 8
+            val targetEnd = btnAiBaseEndMargin + endInset
+            if (lp.topMargin != targetTop || lp.marginEnd != targetEnd) {
+                lp.topMargin = targetTop
+                lp.marginEnd = targetEnd
+                v.layoutParams = lp
+            }
             windowInsets
         }
         // btnAi / fabBarView 只在「二级详情」和快照大图可用；放进 infoItems 会被 animateFadeInQuickly()
@@ -478,14 +487,20 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
         plazaImageSource = source
         findViewById<View>(R.id.btn_ai_menu).visibility = View.GONE
         findViewById<View>(R.id.fab_bar).visibility = View.GONE
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.bottom_rela)) { view, insets ->
-            view.setPadding(
-                view.paddingLeft,
-                view.paddingTop,
-                view.paddingRight,
-                insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom,
+        val bottomRela = findViewById<View>(R.id.bottom_rela)
+        val bottomRelaBaseStart = bottomRela.paddingLeft
+        val bottomRelaBaseEnd = bottomRela.paddingRight
+        ViewCompat.setOnApplyWindowInsetsListener(bottomRela) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
-            insets
+            view.setPadding(
+                bottomRelaBaseStart + insets.left,
+                view.paddingTop,
+                bottomRelaBaseEnd + insets.right,
+                insets.bottom,
+            )
+            windowInsets
         }
         findViewById<View>(R.id.download_this_one).visibility = View.GONE
         currentPage = findViewById(R.id.current_page)
@@ -704,11 +719,15 @@ class ImageDetailActivity : BaseActivity<ActivityImageDetailBinding?>() {
         fabBar.attachBottomInsetMargin()
         val row = findViewById<View>(R.id.fab_bar_row)
         ViewCompat.setOnApplyWindowInsetsListener(row) { v, windowInsets ->
-            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
             val lp = v.layoutParams as ViewGroup.MarginLayoutParams
             val bottom = insets.bottom + 24.ppppx
-            if (lp.bottomMargin != bottom) {
+            if (lp.bottomMargin != bottom || lp.leftMargin != insets.left || lp.rightMargin != insets.right) {
                 lp.bottomMargin = bottom
+                lp.leftMargin = insets.left
+                lp.rightMargin = insets.right
                 v.layoutParams = lp
             }
             windowInsets

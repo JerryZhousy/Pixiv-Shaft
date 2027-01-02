@@ -24,15 +24,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
-            <!-- 输入框底色是硬编码纯白胶囊（@drawable/search_et_bg 的 solid 写死
-                 @color/white，也没有 drawable-night 变体）：
-                 若让 hint 回落到主题，AppCompat DayNight 的深色分支会经
-                 android:textColorHint 指向 abc_hint_foreground_material_dark —— 一个半透明
-                 近白色（框架同名色 hint_foreground_material_dark 即 50% 白 #80ffffff），
-                 压在白底上就是白底白字。因此 textColorHint 钉成左侧搜索图标的 #999999；
-                 正文字体遵循当前主题色 ?attr/colorPrimary（#1223），与顶栏协调且在白底上清晰可读。
-                 选区高亮同理：主题级 text_selection_highlight 夜间是 36% 白 scrim，压在
-                 白底上选中了也看不见，这里钉成日间值（v3_blue 30%）。 -->
+            <!-- 输入框底色随日夜切换（?attr/shaftToolbarSearchBg：日间白/瓷灰，夜间 #2A2A2A）。
+                 正文、提示词与图标统一走 V3 语义色（v3_text_1 / v3_text_2），避免浅强调色主题
+                 （如盛夏黄 #fee65e）在白底上几乎不可见，以及夜间白底刺眼。 -->
             <EditText
                 android:id="@+id/input_box"
                 android:layout_width="match_parent"
@@ -50,25 +44,28 @@
                 android:inputType="text"
                 android:maxLines="1"
                 android:paddingStart="@dimen/twelve_dp"
-                android:paddingEnd="36dp"
+                android:paddingEnd="48dp"
                 android:singleLine="true"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/v3_text_1"
                 android:textColorHighlight="#4D2B6FCC"
-                android:textColorHint="#999999"
-                android:textSize="14sp">
+                android:textColorHint="@color/v3_text_2"
+                android:textSize="14sp"
+                app:drawableTint="@color/v3_text_2">
 
             </EditText>
 
             <ImageView
                 android:id="@+id/clear"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:layout_alignEnd="@+id/input_box"
                 android:layout_centerVertical="true"
-                android:layout_marginEnd="@dimen/four_dp"
-                android:padding="@dimen/four_dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/search_filter_v3_date_clear"
+                android:padding="13dp"
                 android:src="@drawable/ic_cancel_black_24dp"
-                android:visibility="invisible">
+                android:visibility="invisible"
+                app:tint="@color/v3_text_2">
 
             </ImageView>
 
@@ -78,7 +75,12 @@
                 android:layout_height="wrap_content"
                 android:layout_alignParentEnd="true"
                 android:layout_centerVertical="true"
-                android:layout_marginEnd="@dimen/sixteen_dp"
+                android:layout_marginEnd="@dimen/eight_dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:paddingHorizontal="@dimen/eight_dp"
                 android:text="@string/string_86"
                 android:textColor="?attr/shaftOnToolbar">
 

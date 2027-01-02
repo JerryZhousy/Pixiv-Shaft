@@ -1814,6 +1814,8 @@
     <string name="dlmgr_queue_action_pause">暫停</string>
     <string name="dlmgr_queue_action_resume">繼續</string>
     <string name="dlmgr_queue_action_retry_failed">重試失敗</string>
+    <string name="dlmgr_queue_retried_n">已重新排隊 %1$d 項失敗任務</string>
+    <string name="dlmgr_queue_no_failed">沒有失敗的任務</string>
     <string name="dlmgr_queue_action_clear_all">清空全部</string>
     <string name="dlmgr_queue_open_unavailable">此任務暫無中繼資料，請稍候再點擊</string>
     <string name="dlmgr_active_empty_title">沒有正在下載的任務</string>

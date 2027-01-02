@@ -130,6 +130,7 @@ class ActiveListV3Fragment : Fragment() {
 
         adapter.imagePageSaver = imagePageSaver
         adapter.onCancelItem = { uuid ->
+            val appCtx = requireContext().applicationContext
             JavaAsync.appScope.launch(Dispatchers.IO + DbCallTracker.pageContextElement(this@ActiveListV3Fragment)) {
                 try {
                     Manager.get().clearOne(uuid)
@@ -137,6 +138,9 @@ class ActiveListV3Fragment : Fragment() {
                     throw ce
                 } catch (t: Throwable) {
                     Timber.tag(TAG).w(t, "clearOne failed")
+                    Toaster.showShort(
+                        appCtx.getString(R.string.msg_operation_fail, t.message ?: t.javaClass.simpleName),
+                    )
                 }
             }
         }

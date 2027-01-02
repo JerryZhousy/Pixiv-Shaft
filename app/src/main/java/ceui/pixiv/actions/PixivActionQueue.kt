@@ -363,6 +363,7 @@ class PixivActionQueue private constructor(
         val action = event.action
         when (action.type) {
             PixivActionTypes.ILLUST_BOOKMARK -> {
+                if (!isActionOwnedByCurrentSession(action)) return
                 val payload = action.parsePayload<BookmarkPayload>() ?: return unparsable(action)
                 if (payload.bookmark) action.owner.toLongOrNull()?.let { referralActivityReporter?.onBookmark(it) }
                 // meta 兜底链:Illust 池 → API。
@@ -425,6 +426,7 @@ class PixivActionQueue private constructor(
             }
 
             PixivActionTypes.NOVEL_BOOKMARK -> {
+                if (!isActionOwnedByCurrentSession(action)) return
                 val payload = action.parsePayload<BookmarkPayload>() ?: return unparsable(action)
                 if (payload.bookmark) action.owner.toLongOrNull()?.let { referralActivityReporter?.onBookmark(it) }
                 // 统一 Novel 池命中优先，进程重启后的补发再走 API 兜底。
@@ -592,6 +594,10 @@ class PixivActionQueue private constructor(
      */
     private fun rollback(event: ActionEvent.Failed) {
         val action = event.action
+        if (!isActionOwnedByCurrentSession(action)) {
+            Timber.tag(TAG).i("skip rollback, owner changed: %s", action.dedupeKey)
+            return
+        }
         when (action.type) {
             PixivActionTypes.ILLUST_BOOKMARK -> {
                 val payload = action.parsePayload<BookmarkPayload>() ?: return unparsable(action)
@@ -599,11 +605,12 @@ class PixivActionQueue private constructor(
                 // 挡的是队列之外改过状态的路径（例如详情页刚从服务端刷回了真值）。
                 // 池里没有时按 null 处理照常回滚：列表条目持有的是自己的拷贝，
                 // 它们只认广播，不回滚就一直红着。
-                val current = currentIllustBookmarked(payload.id)
+                val illust = ObjectPool.get<Illust>(payload.id).value
+                val current = illust?.is_bookmarked
                 if (current == null || current == payload.bookmark) {
                     PixivActions.writeIllustBookmarkLocally(payload.id, !payload.bookmark)
                 }
-                toast(R.string.v3_widget_bookmark_failed)
+                toastBookmarkFailure(illust?.title, payload.id, event.reason)
             }
 
             PixivActionTypes.NOVEL_BOOKMARK -> {
@@ -611,11 +618,12 @@ class PixivActionQueue private constructor(
                 // 与插画那支同一套守卫与同一个写入函数（含 LIKED_NOVEL 广播，小说列表条目
                 // 持有的是自己的拷贝、只认广播）。守卫不通过时连广播也不发 —— 那说明状态
                 // 已经被队列之外的路径改过，再拨一次等于用旧结果覆盖服务端刚刷回的真值。
-                val current = ObjectPool.get<Novel>(payload.id).value?.is_bookmarked
+                val novel = ObjectPool.get<Novel>(payload.id).value
+                val current = novel?.is_bookmarked
                 if (current == null || current == payload.bookmark) {
                     PixivActions.writeNovelBookmarkLocally(payload.id, !payload.bookmark)
                 }
-                toast(R.string.v3_widget_bookmark_failed)
+                toastBookmarkFailure(novel?.title, payload.id, event.reason)
             }
 
             PixivActionTypes.USER_FOLLOW -> {
@@ -640,10 +648,6 @@ class PixivActionQueue private constructor(
         }
     }
 
-    /** 这幅作品当前的收藏态；不在池里时返回 null。 */
-    private fun currentIllustBookmarked(illustId: Long): Boolean? =
-        ObjectPool.get<Illust>(illustId).value?.is_bookmarked
-
     /**
      * payload 解析不了时的统一出口 —— 只可能是版本回退后读到了新版写入的 json。
      *
@@ -656,6 +660,18 @@ class PixivActionQueue private constructor(
             "unparsable payload, skipping feedback: type=%s id=%d",
             action.type, action.id,
         )
+    }
+
+    private fun toastBookmarkFailure(title: String?, id: Long, reason: String) {
+        val label = title?.takeIf { it.isNotBlank() }?.let { if (it.length > 24) it.take(24) + "…" else it }
+            ?: "#$id"
+        val cleanReason = reason.trim()
+        val message = if (cleanReason.isNotEmpty()) {
+            app.getString(R.string.msg_operation_fail, "$label · $cleanReason")
+        } else {
+            "$label · ${app.getString(R.string.v3_widget_bookmark_failed)}"
+        }
+        Common.showToast(message)
     }
 
     private fun toast(resId: Int) {

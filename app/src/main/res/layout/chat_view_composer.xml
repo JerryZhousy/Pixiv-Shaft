@@ -99,7 +99,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:scaleType="centerInside"
             android:src="@drawable/chat_ic_emoji"
-            android:contentDescription="表情" />
+            android:contentDescription="@string/comment_emoji_picker" />
 
         <FrameLayout
             android:id="@+id/photo_action"
@@ -175,7 +175,7 @@
             app:iconSize="20dp"
             app:iconGravity="textStart"
             app:iconPadding="0dp"
-            android:contentDescription="发送" />
+            android:contentDescription="@string/chat_forward_confirm_send" />
 
     </LinearLayout>
 

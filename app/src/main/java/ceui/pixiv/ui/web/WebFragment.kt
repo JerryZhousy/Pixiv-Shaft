@@ -22,6 +22,7 @@ import ceui.lisa.R
 import ceui.lisa.databinding.FragmentWebBinding
 import ceui.pixiv.api.ClientManager
 import ceui.pixiv.api.CsrfTokenProvider
+import ceui.pixiv.panel.WindowSoftInputModeLease
 import ceui.pixiv.session.SessionManager
 import ceui.pixiv.session.WebSessionManager
 import ceui.pixiv.ui.common.viewBinding
@@ -62,6 +63,7 @@ class WebFragment : Fragment(R.layout.fragment_web) {
     private var lastRejectedCookie: String? = null
     private var verifyJob: Job? = null
     private var verifyGeneration: Long = 0L
+    private var softInputLease: WindowSoftInputModeLease.Handle? = null
 
     private inner class CsrfBridge {
         @JavascriptInterface
@@ -89,12 +91,21 @@ class WebFragment : Fragment(R.layout.fragment_web) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, windowInsets ->
-            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             binding.refreshLayout.updateLayoutParams<MarginLayoutParams> {
-                topMargin = insets.top
+                leftMargin = bars.left
+                topMargin = bars.top
+                rightMargin = bars.right
+                bottomMargin = maxOf(bars.bottom, ime.bottom)
             }
             WindowInsetsCompat.CONSUMED
+        }
+        if (binding.root.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(binding.root)
         }
 
         // 设置 SwipeRefreshLayout 的刷新监听器
@@ -470,7 +481,22 @@ class WebFragment : Fragment(R.layout.fragment_web) {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (softInputLease == null) {
+            softInputLease = WindowSoftInputModeLease.acquireAdjustResize(requireActivity().window)
+        }
+    }
+
+    override fun onPause() {
+        softInputLease?.release()
+        softInputLease = null
+        super.onPause()
+    }
+
     override fun onDestroyView() {
+        softInputLease?.release()
+        softInputLease = null
         cancelActiveVerify()
         redirectLoopDialog?.dismiss()
         redirectLoopDialog = null

@@ -249,6 +249,7 @@
         <activity
             android:name=".activities.UserActivityV3"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:enableOnBackInvokedCallback="true"
             android:theme="@style/SplashTheme"/>
         <activity
             android:name=".activities.OutReversActivity"

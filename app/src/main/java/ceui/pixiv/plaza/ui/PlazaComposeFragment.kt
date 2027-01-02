@@ -20,6 +20,8 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
@@ -27,6 +29,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import ceui.lisa.R
 import ceui.pixiv.chat.base.launchSuspend
+import ceui.pixiv.panel.WindowSoftInputModeLease
 import ceui.pixiv.plaza.PlazaTopics
 import ceui.pixiv.shaftapi.MediaHttpTransport
 import ceui.pixiv.shaftapi.MediaUploader
@@ -45,6 +48,7 @@ import kotlinx.coroutines.CancellationException
  */
 class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
     private val model: PlazaComposeViewModel by viewModels()
+    private var softInputLease: WindowSoftInputModeLease.Handle? = null
     private val picker =
         registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(9)) { uris ->
             if (view == null || uris.isEmpty()) return@registerForActivityResult
@@ -146,6 +150,19 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
                 setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(16), ctx.dp(24))
             }
         scroll.addView(column)
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(bars.bottom, ime.bottom)
+            scroll.setPadding(bars.left, 0, bars.right, 0)
+            column.setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(16), ctx.dp(24) + bottomInset)
+            windowInsets
+        }
+        if (scroll.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(scroll)
+        }
 
         fun card(): LinearLayout =
             LinearLayout(ctx).apply {
@@ -160,7 +177,7 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
                 setPadding(0, ctx.dp(6), 0, ctx.dp(6))
                 includeFontPadding = false
                 setTextColor(ctx.color(R.color.v3_text_1))
-                setHintTextColor(ctx.color(R.color.v3_text_3))
+                setHintTextColor(ctx.color(R.color.v3_text_2))
                 isSaveEnabled = false
             }
 
@@ -204,7 +221,7 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
             }
         textCard.addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(2) })
         val counter =
-            ctx.label("", 12f, 500, ctx.color(R.color.v3_text_3)).apply {
+            ctx.label("", 12f, 500, ctx.color(R.color.v3_text_2)).apply {
                 fontFeatureSettings = "tnum"
                 gravity = Gravity.END
             }
@@ -244,7 +261,7 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
         val referenceCopy = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         referenceCopy.addView(ctx.label(ctx.getString(R.string.plaza_reference_section), 15f, 500))
         val referenceHint =
-            ctx.label(ctx.getString(R.string.plaza_reference_hint), 12f, 400, ctx.color(R.color.v3_text_3))
+            ctx.label(ctx.getString(R.string.plaza_reference_hint), 12f, 400, ctx.color(R.color.v3_text_2))
         referenceCopy.addView(
             referenceHint,
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(4) },
@@ -289,7 +306,7 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
             val topicCard = card()
             topicCard.addView(ctx.label(ctx.getString(R.string.plaza_topic_section), 15f, 500))
             topicCard.addView(
-                ctx.label(ctx.getString(R.string.plaza_topic_hint), 12f, 400, ctx.color(R.color.v3_text_3)),
+                ctx.label(ctx.getString(R.string.plaza_topic_hint), 12f, 400, ctx.color(R.color.v3_text_2)),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(4) },
             )
             val topicScroll = HorizontalScrollView(ctx).apply {
@@ -390,7 +407,7 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
                 )
             counter.setTextColor(
                 if (model.text.codePointCount(0, model.text.length) > 2000) ctx.color(R.color.v3_danger)
-                else ctx.color(R.color.v3_text_3)
+                else ctx.color(R.color.v3_text_2)
             )
             error.text =
                 when {
@@ -581,6 +598,25 @@ class PlazaComposeFragment : Fragment(R.layout.fragment_plaza_shell) {
             }
         }
         MediaHttpTransport.prewarm()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (softInputLease == null) {
+            softInputLease = WindowSoftInputModeLease.acquireAdjustResize(requireActivity().window)
+        }
+    }
+
+    override fun onPause() {
+        softInputLease?.release()
+        softInputLease = null
+        super.onPause()
+    }
+
+    override fun onDestroyView() {
+        softInputLease?.release()
+        softInputLease = null
+        super.onDestroyView()
     }
 
     private fun chooseReference() {

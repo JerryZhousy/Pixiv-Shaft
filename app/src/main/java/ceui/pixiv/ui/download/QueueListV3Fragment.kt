@@ -36,6 +36,7 @@ import com.bumptech.glide.Glide
 import com.hjq.toast.Toaster
 import ceui.pixiv.witstudio.dialog.WitDialog
 import ceui.pixiv.witstudio.dialog.WitDialogAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,6 +74,7 @@ class QueueListV3Fragment : Fragment() {
     private val dao: DownloadQueueDao get() = daoLazy.get()
     private val sharedVm: DownloadManagerSharedViewModel by activityViewModels()
     private lateinit var adapter: QueueAdapterV3
+    private var openRowJob: Job? = null
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -104,22 +106,32 @@ class QueueListV3Fragment : Fragment() {
                 openVActivity(ctx, cached)
                 return@onItemClick
             }
-            // 未命中：IO 协程单行拉 illustGson 反序列化。一般不会走到 —— 用户能看到
-            // 这条 row 的标题/缩略图说明已经懒加载过、ObjectPool 已经命中。
-            viewLifecycleOwner.lifecycleScope.launch {
-                val bean = loadIllustForRow(dao, row.id)
-                if (bean == null) {
-                    Toaster.showShort(R.string.dlmgr_queue_open_unavailable)
-                } else {
-                    runCatching { ObjectPool.updateIllust(bean) }
-                    openVActivity(ctx, bean)
+            // 未命中：IO 协程单行拉 illustGson 反序列化。单飞防双击重复打开详情页。
+            if (openRowJob?.isActive == true) return@onItemClick
+            openRowJob = viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val bean = loadIllustForRow(dao, row.id)
+                    if (!isAdded || this@QueueListV3Fragment.view == null) return@launch
+                    if (bean == null) {
+                        Toaster.showShort(R.string.dlmgr_queue_open_unavailable)
+                    } else {
+                        runCatching { ObjectPool.updateIllust(bean) }
+                        val activeCtx = context ?: return@launch
+                        openVActivity(activeCtx, bean)
+                    }
+                } finally {
+                    if (openRowJob === coroutineContext[Job]) {
+                        openRowJob = null
+                    }
                 }
             }
         }
 
         val empty = view.findViewById<View>(R.id.emptyState)
-        view.findViewById<TextView>(R.id.emptyTitle).text = getString(R.string.dlmgr_queue_empty_title)
-        view.findViewById<TextView>(R.id.emptyHint).text = getString(R.string.dlmgr_queue_empty_hint)
+        val emptyTitle = view.findViewById<TextView>(R.id.emptyTitle)
+        val emptyHint = view.findViewById<TextView>(R.id.emptyHint)
+        emptyTitle.text = getString(R.string.dlmgr_queue_empty_title)
+        emptyHint.text = getString(R.string.dlmgr_queue_empty_hint)
 
         // 文案不在这里初始化 —— pausedFlow / queueRunningFlow 都是 StateFlow，一 collect
         // 立刻 replay 当前值，下面的 combine collector 微秒级别就把 text 设上。
@@ -147,25 +159,69 @@ class QueueListV3Fragment : Fragment() {
             }
         }
         btnRetry.setOnClickListener {
-            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { dao.retryAllFailed() }
-                // 用户手动点重试 → 必须 resume 而不仅仅 tickle，否则 paused 时啥也不做；
-                // 且走 resumeByUser：用户触发的操作忽略网络状态
-                queueDownloadManager.resumeByUser()
+            val appCtx = requireContext().applicationContext
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val retried = withContext(Dispatchers.IO) { dao.retryAllFailed() }
+                    queueDownloadManager.queueListInvalidations.tryEmit(Unit)
+                    if (retried > 0) {
+                        // 用户手动点重试 → 必须 resume 而不仅仅 tickle，否则 paused 时啥也不做；
+                        // 且走 resumeByUser：用户触发的操作忽略网络状态
+                        queueDownloadManager.resumeByUser()
+                        Toaster.showShort(appCtx.getString(R.string.dlmgr_queue_retried_n, retried))
+                    } else {
+                        Toaster.showShort(appCtx.getString(R.string.dlmgr_queue_no_failed))
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Timber.tag("QueueListV3").w(t, "retryAllFailed failed")
+                    Toaster.showShort(
+                        appCtx.getString(R.string.msg_operation_fail, t.message ?: t.javaClass.simpleName),
+                    )
+                }
             }
         }
         btnClearAll.setOnClickListener {
+            val appCtx = requireContext().applicationContext
             // destructive 操作必须确认 —— 误点会让用户失去全部排队
             showClearConfirmDialog {
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                    // 联动：清空队列同时把正在下载的也一并停掉清掉，
-                    // 否则用户清完队列还看到"正在下载" tab 有残留任务在跑。
-                    runCatching { Manager.get().clearAll() }
-                    // 同步停掉 ugoira workers —— 否则用户清完，正在跑的 ugoira 还会
-                    // 编完 GIF 落到用户图库（用户已表明全清，落盘等于无视意图）。
-                    runCatching { queueDownloadManager.cancelOngoingUgoiraWorkers() }
-                    runCatching { dao.deleteAll() }
+                    var firstError: Throwable? = null
+                    try {
+                        // 联动：清空队列同时把正在下载的也一并停掉清掉，
+                        // 否则用户清完队列还看到"正在下载" tab 有残留任务在跑。
+                        Manager.get().clearAll()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Timber.tag("QueueListV3").w(t, "Manager.clearAll failed")
+                        firstError = firstError ?: t
+                    }
+                    try {
+                        // 同步停掉 ugoira workers —— 否则用户清完，正在跑的 ugoira 还会
+                        // 编完 GIF 落到用户图库（用户已表明全清，落盘等于无视意图）。
+                        queueDownloadManager.cancelOngoingUgoiraWorkers()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Timber.tag("QueueListV3").w(t, "cancelOngoingUgoiraWorkers failed")
+                        firstError = firstError ?: t
+                    }
+                    try {
+                        dao.deleteAll()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Timber.tag("QueueListV3").w(t, "dao.deleteAll failed")
+                        firstError = firstError ?: t
+                    }
                     queueDownloadManager.queueListInvalidations.tryEmit(Unit)
+                    firstError?.let { err ->
+                        Toaster.showShort(
+                            appCtx.getString(R.string.msg_operation_fail, err.message ?: err.javaClass.simpleName),
+                        )
+                    }
                 }
             }
         }
@@ -188,16 +244,35 @@ class QueueListV3Fragment : Fragment() {
                 ) { _, paused, running -> paused to running }
                     .map { (paused, running) ->
                         // light projection：不拉 illustGson（5000 × 5–30KB JSON 会撑爆 heap）
-                        val rows = runCatching { dao.pageActiveLight(MAX_DISPLAY_ROWS) }
-                            .getOrDefault(emptyList())
-                        Triple(rows, paused, running)
+                        val result = try {
+                            Result.success(dao.pageActiveLight(MAX_DISPLAY_ROWS))
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Timber.tag("QueueListV3").w(t, "pageActiveLight failed")
+                            Result.failure(t)
+                        }
+                        Triple(result, paused, running)
                     }
                     .flowOn(Dispatchers.IO)
-                    .collectLatest { (rows, paused, running) ->
+                    .collectLatest { (result, paused, running) ->
+                        val rows = result.getOrElse { err ->
+                            adapter.submitList(emptyList())
+                            emptyTitle.text = getString(R.string.msg_load_fail)
+                            emptyHint.text = err.message ?: err.javaClass.simpleName
+                            empty.visibility = View.VISIBLE
+                            btnPause.isEnabled = false
+                            btnPause.alpha = 0.4f
+                            btnClearAll.isEnabled = false
+                            btnClearAll.alpha = 0.4f
+                            return@collectLatest
+                        }
                         Timber.tag("QueueListV3").i(
                             "[QUEUE-LIST] manual emit rows=${rows.size}"
                         )
                         adapter.submitList(rows)
+                        emptyTitle.text = getString(R.string.dlmgr_queue_empty_title)
+                        emptyHint.text = getString(R.string.dlmgr_queue_empty_hint)
                         empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
                         val hasWork = rows.isNotEmpty()
                         btnPause.isEnabled = hasWork
@@ -233,6 +308,12 @@ class QueueListV3Fragment : Fragment() {
                 }
             }
         }
+    }
+
+    override fun onDestroyView() {
+        openRowJob?.cancel()
+        openRowJob = null
+        super.onDestroyView()
     }
 
     /**

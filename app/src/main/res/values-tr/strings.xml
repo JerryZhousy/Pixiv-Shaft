@@ -1820,6 +1820,8 @@
     <string name="dlmgr_queue_action_pause">Duraklat</string>
     <string name="dlmgr_queue_action_resume">Devam et</string>
     <string name="dlmgr_queue_action_retry_failed">Başarısızları yeniden dene</string>
+    <string name="dlmgr_queue_retried_n">%1$d başarısız görev yeniden sıraya alındı</string>
+    <string name="dlmgr_queue_no_failed">Başarısız görev yok</string>
     <string name="dlmgr_queue_action_clear_all">Tümünü temizle</string>
     <string name="dlmgr_queue_open_unavailable">Bu görev için henüz meta veri yok. İşlendikten sonra tekrar dokunun</string>
     <string name="dlmgr_active_empty_title">Aktif indirme yok</string>

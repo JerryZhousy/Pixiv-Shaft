@@ -44,6 +44,7 @@ import ceui.pixiv.ui.common.MutedUserStore
 import ceui.pixiv.ui.navigation.TemplateRoute
 import ceui.pixiv.ui.notification.ZeroPaddingInsetDrawable
 import ceui.pixiv.ui.recommend.DiscoverRankPolicy
+import ceui.pixiv.utils.applyHardwareCenterCropThumbnail
 import ceui.pixiv.witstudio.haptic.WitHaptics
 import ceui.pixiv.witstudio.theme.V3Palette
 import ceui.pixiv.witstudio.theme.cardSurface
@@ -654,6 +655,38 @@ internal class DiscoverRankingHeroCard(
 
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
 
+    private val artworkListener = object : RequestListener<Drawable> {
+        override fun onLoadFailed(
+            e: GlideException?,
+            model: Any?,
+            target: Target<Drawable>,
+            isFirstResource: Boolean,
+        ): Boolean {
+            hasLoadedArtwork = false
+            artworkLoadFailed = true
+            artworkView.alpha = 0f
+            return false
+        }
+
+        override fun onResourceReady(
+            resource: Drawable,
+            model: Any,
+            target: Target<Drawable>?,
+            dataSource: DataSource,
+            isFirstResource: Boolean,
+        ): Boolean {
+            hasLoadedArtwork = true
+            artworkLoadFailed = false
+            if (dataSource == DataSource.MEMORY_CACHE || !motionEnabled()) {
+                artworkView.alpha = 1f
+            } else {
+                artworkView.alpha = 0f
+                artworkView.animate().alpha(1f).setDuration(240L).start()
+            }
+            return false
+        }
+    }
+
     fun bindArtwork(illust: Illust, requestManager: RequestManager) {
         val glideUrl = GlideUtil.getLargeImage(illust) ?: GlideUtil.getMediumImg(illust)
         if (glideUrl == null) {
@@ -664,39 +697,14 @@ internal class DiscoverRankingHeroCard(
         artworkLoadFailed = false
         bindRequestCount++
         artworkView.animate().cancel()
+        val targetWidth = width.takeIf { it > 0 }
+            ?: (resources.displayMetrics.widthPixels - context.dp(32)).coerceAtLeast(1)
+        val targetHeight = height.takeIf { it > 0 } ?: minimumHeight.coerceAtLeast(1)
         requestManager
             .load(glideUrl)
-            .listener(object : RequestListener<Drawable> {
-                override fun onLoadFailed(
-                    e: GlideException?,
-                    model: Any?,
-                    target: Target<Drawable>,
-                    isFirstResource: Boolean,
-                ): Boolean {
-                    hasLoadedArtwork = false
-                    artworkLoadFailed = true
-                    artworkView.alpha = 0f
-                    return false
-                }
-
-                override fun onResourceReady(
-                    resource: Drawable,
-                    model: Any,
-                    target: Target<Drawable>?,
-                    dataSource: DataSource,
-                    isFirstResource: Boolean,
-                ): Boolean {
-                    hasLoadedArtwork = true
-                    artworkLoadFailed = false
-                    if (dataSource == DataSource.MEMORY_CACHE || !motionEnabled()) {
-                        artworkView.alpha = 1f
-                    } else {
-                        artworkView.alpha = 0f
-                        artworkView.animate().alpha(1f).setDuration(240L).start()
-                    }
-                    return false
-                }
-            })
+            .override(targetWidth, targetHeight)
+            .applyHardwareCenterCropThumbnail(true)
+            .listener(artworkListener)
             .into(artworkView)
     }
 

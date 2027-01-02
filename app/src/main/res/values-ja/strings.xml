@@ -1814,6 +1814,8 @@
     <string name="dlmgr_queue_action_pause">一時停止</string>
     <string name="dlmgr_queue_action_resume">再開</string>
     <string name="dlmgr_queue_action_retry_failed">失敗を再試行</string>
+    <string name="dlmgr_queue_retried_n">失敗した %1$d 件のタスクを再登録しました</string>
+    <string name="dlmgr_queue_no_failed">失敗したタスクはありません</string>
     <string name="dlmgr_queue_action_clear_all">すべてクリア</string>
     <string name="dlmgr_queue_open_unavailable">このタスクにはまだメタデータがありません。処理後にもう一度タップしてください</string>
     <string name="dlmgr_active_empty_title">進行中のダウンロードはありません</string>

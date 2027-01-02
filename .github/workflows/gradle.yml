@@ -1105,6 +1105,12 @@ jobs:
             ./gradlew :app:connectedGithubDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$DEBUG_TEST_CLASS" -PSHAFT_TEST_ABI=x86_64 --stacktrace
             ./gradlew :actionqueue:connectedDebugAndroidTest --stacktrace
             python3 scripts/hosted_release_cache.py record
+            # Release Kotlin compilation exceeds gradle.properties' 3g heap; isolate it with 6g and stop both Gradle and Kotlin daemons before/after so it never overlaps the 3g daemon or R8 alongside the 4g emulator.
+            ./gradlew --stop
+            pkill -f '[o]rg\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
+            ./gradlew :app:compileGithubReleaseKotlin :app:compileGithubReleaseAndroidTestKotlin -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=x86_64 -Pshaft.ci.releaseCache=true -Pkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Dkotlin.daemon.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" --stacktrace
+            ./gradlew --stop
+            pkill -f '[o]rg\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon' || true
             ./gradlew :app:connectedGithubReleaseAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$RELEASE_TEST_CLASSES" -PSHAFT_TEST_BUILD_TYPE=release -PSHAFT_TEST_ABI=x86_64 -Pshaft.ci.releaseCache=true --stacktrace
 
       - name: Record new Release task keys

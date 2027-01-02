@@ -4,12 +4,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.tencent.mmkv.MMKV
-import timber.log.Timber
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import timber.log.Timber
 
 data class PnrConfig(
     val enabled: Boolean,
@@ -173,17 +173,15 @@ object PnrPrefs {
         return kg.generateKey()
     }
 
-    private fun encrypt(plain: String): String? {
-        return try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-            val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-            "$ENVELOPE_VERSION:$iv:$ct"
-        } catch (t: Throwable) {
-            Timber.w(t, "PNR password encrypt failed")
-            null
-        }
+    private fun encrypt(plain: String): String? = try {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        "$ENVELOPE_VERSION:$iv:$ct"
+    } catch (t: Throwable) {
+        Timber.w(t, "PNR password encrypt failed")
+        null
     }
 
     private fun decryptPassword(): String {

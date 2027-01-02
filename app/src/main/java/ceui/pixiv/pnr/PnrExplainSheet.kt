@@ -37,13 +37,13 @@ import ceui.pixiv.witstudio.theme.pressScale
 import ceui.pixiv.witstudio.theme.shape
 import ceui.pixiv.witstudio.theme.v3Font
 import com.hjq.toast.Toaster
+import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
-import kotlin.math.abs
 
 /**
  * V3「推荐评分构成」底部面板：异步计算单篇小说的口味塔/质量塔（或单模型）构成、
@@ -844,6 +844,7 @@ class PnrExplainSheet private constructor(
             "wish_badge" to "続編希望",
             "tag_rate_mean" to "标签收藏率均值",
             "tag_rate_max" to "标签收藏率最高",
+            "tag_rate_min" to "标签收藏率最低",
             "tag_hit_frac" to "已知标签占比",
             "author_rate" to "作者收藏率",
             "author_n" to "作者作品数",

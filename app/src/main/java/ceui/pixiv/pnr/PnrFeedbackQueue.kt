@@ -2,12 +2,12 @@ package ceui.pixiv.pnr
 
 import android.content.Context
 import ceui.loxia.Novel
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 离线回传操作队列（`pending_ops.json`）与作品同步序列化。

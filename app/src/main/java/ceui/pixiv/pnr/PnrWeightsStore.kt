@@ -1,10 +1,10 @@
 package ceui.pixiv.pnr
 
 import android.content.Context
-import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import timber.log.Timber
 
 /**
  * 本地模型权重（`weights.json`）持久化与内存缓存。

@@ -2,10 +2,10 @@ package ceui.pixiv.pnr
 
 import android.content.Context
 import android.os.Bundle
+import android.text.InputType
 import android.text.format.DateUtils
 import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
-import android.text.InputType
 import android.view.View
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -245,8 +245,11 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
 
     private fun FragmentPnrSettingsBinding.updatePasswordToggleIcon(visible: Boolean) {
         pnrPasswordToggle.setImageResource(
-            if (visible) R.drawable.ic_baseline_remove_red_eye_24
-            else R.drawable.ic_visibility_off_black_24dp
+            if (visible) {
+                R.drawable.ic_baseline_remove_red_eye_24
+            } else {
+                R.drawable.ic_visibility_off_black_24dp
+            }
         )
     }
 
@@ -310,13 +313,17 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
             )
             if (last != null) {
                 val whenStr = DateUtils.formatDateTime(
-                    ctx, last.timeMs,
+                    ctx,
+                    last.timeMs,
                     DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME
                 )
                 append("\n")
                 append(
-                    if (last.success) getString(R.string.pnr_status_last_ok, whenStr, last.message)
-                    else getString(R.string.pnr_status_last_fail, whenStr, last.message)
+                    if (last.success) {
+                        getString(R.string.pnr_status_last_ok, whenStr, last.message)
+                    } else {
+                        getString(R.string.pnr_status_last_fail, whenStr, last.message)
+                    }
                 )
             }
         }
@@ -422,8 +429,11 @@ class PnrSettingsFragment : Fragment(R.layout.fragment_pnr_settings) {
                 val (baseUrl, start) = PnrSyncManager.triggerRemoteRetrain(cfg, collect = true, tune = true, train = true)
                 syncBusy = false
                 Toaster.show(
-                    if (start.alreadyRunning) getString(R.string.pnr_retrain_running, start.message.ifEmpty { start.step })
-                    else getString(R.string.pnr_retrain_started)
+                    if (start.alreadyRunning) {
+                        getString(R.string.pnr_retrain_running, start.message.ifEmpty { start.step })
+                    } else {
+                        getString(R.string.pnr_retrain_started)
+                    }
                 )
                 if (start.status == "done" || start.status == "error") {
                     finishRetrainStatus(appCtx, cfg, start)

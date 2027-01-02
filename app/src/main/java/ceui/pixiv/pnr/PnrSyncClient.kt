@@ -1,6 +1,11 @@
 package ceui.pixiv.pnr
 
 import com.google.gson.Gson
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -8,11 +13,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 data class PnrPingResult(
     val baseUrl: String,
@@ -387,9 +387,7 @@ object PnrSyncClient {
         }
     }
 
-    private fun parseError(body: String, fallback: String): String {
-        return runCatching {
-            JSONObject(body).optString("error").takeIf { it.isNotBlank() } ?: fallback
-        }.getOrDefault(fallback)
-    }
+    private fun parseError(body: String, fallback: String): String = runCatching {
+        JSONObject(body).optString("error").takeIf { it.isNotBlank() } ?: fallback
+    }.getOrDefault(fallback)
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
-import ceui.pixiv.witstudio.haptic.WitHaptics
 import android.view.View
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -15,31 +14,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
-import com.google.android.material.snackbar.Snackbar
 import ceui.lisa.R
 import ceui.lisa.activities.Shaft
 import ceui.lisa.activities.TemplateActivity
+import ceui.lisa.databinding.RecyNovelBinding
 import ceui.lisa.helper.IllustNovelFilter
 import ceui.lisa.transformer.CpuBlurTransformation
-import ceui.pixiv.ui.bookmark.SelectTagBottomSheet
-import ceui.lisa.databinding.RecyNovelBinding
-import ceui.lisa.utils.GlideUtil
 import ceui.lisa.utils.Common
+import ceui.lisa.utils.GlideUtil
 import ceui.lisa.utils.Params
-import ceui.pixiv.witstudio.theme.V3Palette
-import ceui.pixiv.witstudio.theme.dp
-import ceui.pixiv.witstudio.theme.dpF
-import ceui.pixiv.witstudio.theme.hairlinePx
-import ceui.pixiv.witstudio.theme.shape
-import ceui.pixiv.api.Client
 import ceui.loxia.Novel
 import ceui.loxia.User
 import ceui.pixiv.actions.PixivActions
+import ceui.pixiv.api.Client
 import ceui.pixiv.chat.base.viewModels
 import ceui.pixiv.feeds.FeedCell
 import ceui.pixiv.feeds.FeedFragment
@@ -52,6 +42,9 @@ import ceui.pixiv.feeds.FeedViewModel
 import ceui.pixiv.feeds.LoadState
 import ceui.pixiv.feeds.feedRenderer
 import ceui.pixiv.feeds.scrollFeedItemToOffset
+import ceui.pixiv.ui.bookmark.SelectTagBottomSheet
+import ceui.pixiv.ui.detail.V3MenuBuilder
+import ceui.pixiv.ui.navigation.TemplateRoute
 import ceui.pixiv.ui.novel.NovelSeriesFragment
 import ceui.pixiv.ui.novel.novelCoverMasterUrl
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
@@ -60,24 +53,31 @@ import ceui.pixiv.ui.novel.reader.export.NovelExportManager
 import ceui.pixiv.ui.novel.reader.ui.ExportFormatCallback
 import ceui.pixiv.ui.novel.reader.ui.ExportSheet
 import ceui.pixiv.ui.recommend.bindTrendingScore
+import ceui.pixiv.ui.translate.appTranslateTargetLang
+import ceui.pixiv.ui.translate.currentTranslator
+import ceui.pixiv.ui.translate.promptTranslateFailedIfPossible
 import ceui.pixiv.utils.applyHardwareCenterCropThumbnail
 import ceui.pixiv.utils.pinHostGlide
 import ceui.pixiv.utils.playToggleHaptic
 import ceui.pixiv.utils.ppppx
 import ceui.pixiv.utils.setOnClick
+import ceui.pixiv.witstudio.haptic.WitHaptics
+import ceui.pixiv.witstudio.theme.V3Palette
+import ceui.pixiv.witstudio.theme.dp
+import ceui.pixiv.witstudio.theme.dpF
+import ceui.pixiv.witstudio.theme.hairlinePx
+import ceui.pixiv.witstudio.theme.shape
 import com.bumptech.glide.Glide
 import com.bumptech.glide.RequestManager
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
 import com.bumptech.glide.request.RequestOptions.bitmapTransform
-import timber.log.Timber
+import com.google.android.material.snackbar.Snackbar
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import ceui.pixiv.ui.navigation.TemplateRoute
-import ceui.pixiv.ui.translate.appTranslateTargetLang
-import ceui.pixiv.ui.translate.currentTranslator
-import ceui.pixiv.ui.translate.promptTranslateFailedIfPossible
-import ceui.pixiv.ui.detail.V3MenuBuilder
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import timber.log.Timber
 
 /** 收藏态局部重绑的 payload 标记（按引用识别）。 */
 private val PAYLOAD_NOVEL_BOOKMARK = Any()
@@ -778,13 +778,9 @@ abstract class NovelFeedFragment(
      * 竖向小说列表的骨架图长得像 recy_novel（左封面 + 右标题/系列/作者 + 标签流），不是瀑布流那种
      * 等宽块——基类默认只给 StaggeredGridLayoutManager 出骨架，小说列表是 Linear，得自己给。
      */
-    override fun onCreateSkeletonView(layoutManager: RecyclerView.LayoutManager): FeedSkeletonView? {
-        return FeedNovelSkeletonView(requireContext())
-    }
+    override fun onCreateSkeletonView(layoutManager: RecyclerView.LayoutManager): FeedSkeletonView? = FeedNovelSkeletonView(requireContext())
 
-    override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> {
-        return listOf(novelCardRenderer())
-    }
+    override fun onCreateRenderers(): List<FeedRenderer<out FeedItem, out ViewBinding>> = listOf(novelCardRenderer())
 
     /**
      * 主力小说卡（recy_novel）。收藏爱心的乐观翻色在点击处当帧完成（异步 updateItems 只是
@@ -913,7 +909,11 @@ abstract class NovelFeedFragment(
                     is_bookmarked = new.novel.is_bookmarked,
                     total_bookmarks = new.novel.total_bookmarks,
                 ) == new.novel
-            ) PAYLOAD_NOVEL_BOOKMARK else null
+            ) {
+                PAYLOAD_NOVEL_BOOKMARK
+            } else {
+                null
+            }
         },
         bindPayloads = { cell, payloads ->
             val known = payloads.all {
@@ -1629,15 +1629,11 @@ abstract class NovelFeedFragment(
     }
 
     /** 屏上可见的小说条目：不含页面临时隐藏项与预览截断外的条目。对齐 [IllustFeedFragment.currentIllustItems]。 */
-    internal fun currentNovelItems(): List<NovelFeedItem> {
-        return displayedFeedItems().filterIsInstance<NovelFeedItem>()
-    }
+    internal fun currentNovelItems(): List<NovelFeedItem> = displayedFeedItems().filterIsInstance<NovelFeedItem>()
 
     /** VM 里当前这条小说的最新条目（真源）；已被刷新挤掉则 null。对齐 [IllustFeedFragment.currentIllustItem]。 */
-    private fun currentNovelItem(novelId: Long): NovelFeedItem? {
-        return feedViewModel.uiState.value.items
-            .firstOrNull { it is NovelFeedItem && it.novel.id == novelId } as? NovelFeedItem
-    }
+    private fun currentNovelItem(novelId: Long): NovelFeedItem? = feedViewModel.uiState.value.items
+        .firstOrNull { it is NovelFeedItem && it.novel.id == novelId } as? NovelFeedItem
 
     /**
      * 收藏切换：点按当帧乐观翻心 + updateItems 落地(DiffUtil 局部重绑),写操作交给
@@ -1782,10 +1778,12 @@ abstract class NovelFeedFragment(
     }
 
     private fun openNovelSeries(seriesId: Long) {
-        startActivity(Intent(requireContext(), TemplateActivity::class.java).apply {
-            putExtra(NovelSeriesFragment.ARG_SERIES_ID, seriesId)
-            putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.NOVEL_SERIES.key)
-        })
+        startActivity(
+            Intent(requireContext(), TemplateActivity::class.java).apply {
+                putExtra(NovelSeriesFragment.ARG_SERIES_ID, seriesId)
+                putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.NOVEL_SERIES.key)
+            }
+        )
     }
 
     /**
@@ -1797,10 +1795,12 @@ abstract class NovelFeedFragment(
         val url = novelCoverMasterUrl(novel.resolvedCoverUrl())
             ?: novel.image_urls?.let { it.original ?: it.large ?: it.medium ?: it.square_medium }
             ?: return
-        startActivity(Intent(requireContext(), TemplateActivity::class.java).apply {
-            putExtra(Params.URL, GlideUtil.getUrl(url).toStringUrl())
-            putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.IMAGE_DETAIL.key)
-        })
+        startActivity(
+            Intent(requireContext(), TemplateActivity::class.java).apply {
+                putExtra(Params.URL, GlideUtil.getUrl(url).toStringUrl())
+                putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.IMAGE_DETAIL.key)
+            }
+        )
     }
 
     /** 爱心长按弹「按标签收藏」sheet（对齐 NAdapter；目标 id 全链路 Long）。 */

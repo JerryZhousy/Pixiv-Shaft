@@ -1,7 +1,5 @@
 package ceui.pixiv.pnr
 
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -10,6 +8,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 纯 Kotlin 推理引擎：1:1 复现电脑端 `core/model_export.py` 与 `recommend.py` 的评分、
@@ -118,10 +118,10 @@ data class PnrTowerBreakdown(
     val rawProb: Double,
     val logitRaw: Double,
     val logitCapped: Double,
-    val topTags: List<Pair<String, Double>>,      // up to 6 positive + up to 6 negative, sorted by |contrib| desc
-    val topPairs: List<Pair<String, Double>>,     // up to 4 sorted by |contrib| desc
+    val topTags: List<Pair<String, Double>>, // up to 6 positive + up to 6 negative, sorted by |contrib| desc
+    val topPairs: List<Pair<String, Double>>, // up to 4 sorted by |contrib| desc
     val numericItems: List<Pair<String, Double>>, // col -> contrib
-    val flagItems: List<Pair<String, Double>>,    // col -> contrib
+    val flagItems: List<Pair<String, Double>>, // col -> contrib
 )
 
 data class PnrScoreBreakdown(
@@ -332,7 +332,11 @@ class PnrWeights(
         val down = ArrayList<String>()
         for (t in matchedBoost) {
             val f = rules.boostMap[t] ?: 1.0
-            if (f > 1.0) up.add(t) else if (f < 1.0) down.add(t)
+            if (f > 1.0) {
+                up.add(t)
+            } else if (f < 1.0) {
+                down.add(t)
+            }
         }
 
         val whyTags = tagContribs.entries
@@ -357,12 +361,10 @@ class PnrWeights(
         )
     }
 
-    fun effectiveMinTextLength(isSeries: Boolean): Int {
-        return if (isSeries) {
-            max(0, rules.minTextLengthSeries)
-        } else {
-            max(rules.minTextLength, TASTE_FEED_MIN_TEXT_LENGTH)
-        }
+    fun effectiveMinTextLength(isSeries: Boolean): Int = if (isSeries) {
+        max(0, rules.minTextLengthSeries)
+    } else {
+        max(rules.minTextLength, TASTE_FEED_MIN_TEXT_LENGTH)
     }
 
     fun meetsMinTextLength(novel: PnrNovelInput): Boolean {
@@ -510,6 +512,7 @@ class PnrWeights(
             "r18" to if (r18) 1.0 else 0.0,
             "tag_rate_mean" to if (vals.isNotEmpty()) vals.sum() / vals.size else stats.prior,
             "tag_rate_max" to (vals.maxOrNull() ?: stats.prior),
+            "tag_rate_min" to (vals.minOrNull() ?: stats.prior),
             "tag_hit_frac" to if (contentTags.isNotEmpty()) vals.size.toDouble() / contentTags.size else 0.0,
             "author_rate" to (au?.second ?: stats.prior),
             "author_n" to (au?.first?.toDouble() ?: 0.0),

@@ -4,12 +4,12 @@ import android.content.Context
 import ceui.loxia.Novel
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
 import com.google.gson.Gson
-import org.json.JSONArray
-import org.json.JSONObject
-import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.json.JSONArray
+import org.json.JSONObject
+import timber.log.Timber
 
 /**
  * 持久候选池（`candidate_pool.json` / 旧 `feed_cache.json`）、通道冷却状态（`source_state.json`）、
@@ -213,7 +213,9 @@ class PnrCandidatePoolStore @Inject constructor(
                 if (entry.novel.is_muted == true) continue
                 if (marksStore.isHiddenByFeedbackLocked(context, id) ||
                     consumptionStore.isOpenedOrRatedLocked(context, id, nowMs)
-                ) continue
+                ) {
+                    continue
+                }
                 if (ReaderProgressStore.peekReadingPercent(id, entry.novel.text_length) != null) continue
                 filteredIncoming.add(entry)
                 if (id !in existingIds) {

@@ -1,11 +1,11 @@
 package ceui.pixiv.pnr
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 共享的 PNR 本地文件读写锁、原子写入与 JSON 转换工具。

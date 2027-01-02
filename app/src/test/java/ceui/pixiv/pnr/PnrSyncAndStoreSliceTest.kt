@@ -7,6 +7,9 @@ import ceui.loxia.Series
 import ceui.loxia.Tag
 import ceui.loxia.User
 import com.tencent.mmkv.MMKV
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -29,9 +32,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.util.ReflectionHelpers
-import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -245,7 +245,10 @@ class PnrSyncAndStoreSliceTest {
 
     @Test
     fun `PnrTitleEmbedder isReady validates model name and dim in meta json`() {
-        val model = PnrTitleEmbedder.modelFile(ctx).apply { parentFile?.mkdirs(); writeText("model-bytes") }
+        val model = PnrTitleEmbedder.modelFile(ctx).apply {
+            parentFile?.mkdirs()
+            writeText("model-bytes")
+        }
         val vocab = PnrTitleEmbedder.vocabFile(ctx).apply { writeText("vocab-bytes") }
         val mSha = PnrTitleEmbedder.sha256File(model)
         val vSha = PnrTitleEmbedder.sha256File(vocab)
@@ -398,17 +401,25 @@ class PnrSyncAndStoreSliceTest {
     @Test
     fun `PnrSyncManager single-flight mutex prevents duplicate push and keeps old encoder on partial failure`() = runBlocking {
         PnrStore.enqueueFeedback(ctx, sampleNovel(5001L), "like")
-        val existingVocab = PnrTitleEmbedder.vocabFile(ctx).apply { parentFile?.mkdirs(); writeText("old-vocab") }
+        val existingVocab = PnrTitleEmbedder.vocabFile(ctx).apply {
+            parentFile?.mkdirs()
+            writeText("old-vocab")
+        }
         val existingModel = PnrTitleEmbedder.modelFile(ctx).apply { writeText("old-model") }
         val teSpec = JSONObject().apply {
             put("model", "bge-small-zh-v1.5")
             put("dim", 4)
             put("max_len", 64)
             put("model_sha256", "expected-new-model-sha")
-            put("vocab_sha256", PnrTitleEmbedder.sha256File(File.createTempFile("vtmp", ".txt").apply {
-                writeText("new-vocab")
-                deleteOnExit()
-            }))
+            put(
+                "vocab_sha256",
+                PnrTitleEmbedder.sha256File(
+                    File.createTempFile("vtmp", ".txt").apply {
+                        writeText("new-vocab")
+                        deleteOnExit()
+                    }
+                )
+            )
         }
         val pushedIds = CopyOnWriteArrayList<String>()
 
@@ -585,19 +596,28 @@ class PnrSyncAndStoreSliceTest {
 
     @Implements(MMKV::class, isInAndroidSdk = false)
     class PnrMemoryMMKV {
-        @Implementation fun removeValueForKey(key: String) { values.remove(key) }
+        @Implementation fun removeValueForKey(key: String) {
+            values.remove(key)
+        }
+
         @Implementation fun decodeBool(key: String, defaultValue: Boolean): Boolean = values[key] as? Boolean ?: defaultValue
+
         @Implementation fun decodeLong(key: String, defaultValue: Long): Long = values[key] as? Long ?: defaultValue
+
         @Implementation fun decodeString(key: String): String? = values[key] as? String
+
         @Implementation fun decodeString(key: String, defaultValue: String?): String? = values[key] as? String ?: defaultValue
+
         @Implementation fun encode(key: String, value: Boolean): Boolean {
             values[key] = value
             return true
         }
+
         @Implementation fun encode(key: String, value: Long): Boolean {
             values[key] = value
             return true
         }
+
         @Implementation fun encode(key: String, value: String): Boolean {
             values[key] = value
             return true
@@ -612,9 +632,11 @@ class PnrSyncAndStoreSliceTest {
                 mmkvRootDir = rootDir
             }
 
-            @JvmStatic @Implementation fun getRootDir(): String? = mmkvRootDir
+            @JvmStatic @Implementation
+            fun getRootDir(): String? = mmkvRootDir
 
-            @JvmStatic @Implementation fun mmkvWithID(id: String): MMKV = ReflectionHelpers.callConstructor(
+            @JvmStatic @Implementation
+            fun mmkvWithID(id: String): MMKV = ReflectionHelpers.callConstructor(
                 MMKV::class.java,
                 ReflectionHelpers.ClassParameter.from(Long::class.javaPrimitiveType, 0L),
             )

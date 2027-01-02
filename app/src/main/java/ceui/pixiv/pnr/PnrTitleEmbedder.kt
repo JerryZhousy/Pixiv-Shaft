@@ -5,10 +5,6 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.LruCache
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
-import org.json.JSONObject
-import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -22,6 +18,10 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
+import timber.log.Timber
 
 /**
  * 与 HuggingFace `Xenova/bge-small-zh-v1.5` (`BertNormalizer(lowercase=false, handle_chinese_chars=True)`
@@ -245,10 +245,14 @@ object PnrTitleEmbedder {
             if (meta != null) {
                 if (spec.modelSha256.isNotEmpty() &&
                     meta.optString("model_sha256") != spec.modelSha256
-                ) return false
+                ) {
+                    return false
+                }
                 if (spec.vocabSha256.isNotEmpty() &&
                     meta.optString("vocab_sha256") != spec.vocabSha256
-                ) return false
+                ) {
+                    return false
+                }
                 val metaModel = meta.optString("model", "").trim()
                 if (spec.model.isNotEmpty() && metaModel.isNotEmpty() && metaModel != spec.model) {
                     return false
@@ -263,8 +267,8 @@ object PnrTitleEmbedder {
                 if (spec.modelSha256.isEmpty() && spec.dim > 0 && metaDim <= 0) {
                     return false
                 }
-                if (spec.model.isNotEmpty() && metaModel.isEmpty() ||
-                    spec.dim > 0 && metaDim <= 0
+                if ((spec.model.isNotEmpty() && metaModel.isEmpty()) ||
+                    (spec.dim > 0 && metaDim <= 0)
                 ) {
                     writeMeta(
                         context,

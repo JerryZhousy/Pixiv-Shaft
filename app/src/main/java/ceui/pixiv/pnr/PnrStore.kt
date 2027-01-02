@@ -5,13 +5,13 @@ import android.content.Context
 import androidx.annotation.VisibleForTesting
 import ceui.loxia.Novel
 import dagger.hilt.android.EntryPointAccessors
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.lang.ref.WeakReference
-import java.util.concurrent.atomic.AtomicInteger
 
 data class PnrImpressionItem(
     val novelId: Long,
@@ -583,7 +583,10 @@ object PnrStore {
         keepLastClickedId: Long? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean = graph(context).consumption.shouldFilterByReadOrOpenedOrRated(
-        context, novel, keepLastClickedId, nowMs
+        context,
+        novel,
+        keepLastClickedId,
+        nowMs
     )
 
     fun shouldFilterInTasteFeed(
@@ -592,7 +595,10 @@ object PnrStore {
         keepLastClickedId: Long? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean = graph(context).consumption.shouldFilterInTasteFeed(
-        context, novel, keepLastClickedId, nowMs
+        context,
+        novel,
+        keepLastClickedId,
+        nowMs
     )
 
     fun setLastClickedNovelId(

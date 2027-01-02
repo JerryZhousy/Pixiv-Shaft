@@ -3,12 +3,12 @@ package ceui.pixiv.pnr
 import android.content.Context
 import ceui.loxia.Novel
 import ceui.pixiv.ui.novel.reader.ReaderProgressStore
-import org.json.JSONArray
-import org.json.JSONObject
-import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import org.json.JSONArray
+import org.json.JSONObject
+import timber.log.Timber
 
 /**
  * 已消费记录（`consumed_novels.json`）、每页最后点击锚点（`last_clicked*.json`）、

@@ -919,6 +919,23 @@
          witstudio 弹窗逐项控制，全部默认开；被关掉的按「已安静 N 条消息」计数。
          原先只有「下载完成App内提示」一个总开关（toast_download_result，已废弃）。 -->
     <string name="download_toast_entry_title">下载相关提示消息</string>
+    <string name="download_progress_notification_title">下载进度通知</string>
+    <string name="download_progress_notification_off_description">通知栏不显示下载进度。后台下载期间，系统可能显示一条静音通知，下载结束后自动消失。如需彻底静默，可关闭「使用前台服务保活后台下载」。</string>
+    <string name="download_progress_notification_no_permission">没有权限</string>
+    <string name="download_progress_notification_channel_disabled">系统已关闭</string>
+    <string name="download_progress_notification_request_description">点击将向系统申请权限</string>
+    <string name="download_progress_notification_settings_description">点击前往系统设置开启通知</string>
+    <string name="download_progress_notification_intro">下载进度通知需要通知权限。你可以跳过，下载会继续。之后可前往「下载设置 → 下载进度通知」开启。</string>
+    <string name="download_progress_notification_request_button">拉起系统的授权弹窗</string>
+    <string name="download_progress_notification_skip">跳过</string>
+    <string name="download_notification_revoked_title">通知权限被撤销</string>
+    <string name="download_notification_revoked_message">检测到通知权限被关闭，无法确定是否为用户意图还是系统的某些行为意外的在用户之外关闭了通知权限。\n如果是您的意志可以忽略这条弹窗；\n如果不是您的意志可以点击「%1$s」恢复。</string>
+    <string name="download_notification_revoked_ignore">忽略</string>
+    <string name="download_notification_revoked_settings">前往系统设置</string>
+    <string name="download_notification_revoked_keep_alive">「使用前台服务保活后台下载」可能不再有效。</string>
+    <string name="download_foreground_keep_alive_title">使用前台服务保活后台下载</string>
+    <string name="download_foreground_keep_alive_description">提高切到后台或锁屏后继续下载的稳定性。实际效果受系统后台限制。</string>
+    <string name="download_foreground_status">后台下载中</string>
     <string name="download_toast_entry_summary">已安静 %1$d 条消息</string>
     <string name="download_toast_dialog_hint">逐项控制与下载相关的弹出消息，关掉的将不再打扰</string>
     <string name="download_toast_group_image">图片下载</string>
@@ -980,7 +997,14 @@
     <string name="series_download_all_separate">批量下载</string>
     <string name="series_download_all_separate_desc">全部章节分别作为独立文件下载</string>
     <string name="series_download_merge_one">合并下载</string>
-    <string name="series_download_merge_one_desc">所有章节合并为一个文件</string>
+    <string name="series_download_merge_one_desc">按新增章节更新合集</string>
+    <string name="series_download_rebuild_merge">校验并重建合集</string>
+    <string name="series_download_rebuild_merge_desc">重新获取所有章节并重建合集</string>
+    <string name="merge_novel_rebuild_required">当前合集缺少可用的章节记录，或原文件已无法读取。请使用「校验并重建合集」。</string>
+    <string name="merge_novel_supplement_filename">补章</string>
+    <string name="merge_novel_supplement_written">原合集未更新，已另存补章（第 %1$s 章）</string>
+    <string name="merge_novel_supplement_current">未发现新增章节。原合集未更新，已有补章（第 %1$s 章）</string>
+    <string name="merge_novel_no_new_chapters">未发现新增章节</string>
     <string name="merge_download_failed_empty">系列尚未加载完成，请稍候再试</string>
     <!-- Cross-series download (FragmentNovelSeries 页顶 Toolbar 下载按钮) -->
     <string name="cross_series_download_options_title">下载作者小说系列</string>
@@ -1957,7 +1981,7 @@
     <string name="bulk_fetch_dialog_btn_cancel">取消</string>
     <string name="bulk_fetch_dialog_btn_open_manager">去下载管理 →</string>
     <string name="bulk_fetch_dialog_btn_close">关闭</string>
-    <string name="merge_novel_dialog_close_hint">下载全程在此窗口进行，完成前请勿关闭；文件会写到 \"下载/Novel\" 目录。中途想停按「取消」(保留已抓章节)</string>
+    <string name="merge_novel_dialog_close_hint">下载完成后可打开合集。中途停止会另存已获取的章节。</string>
     <string name="merge_novel_dialog_canceled">^C  user canceled — 已抓的章节会被丢弃，不写文件</string>
     <string name="merge_novel_dialog_stop_requested">&gt; user stop — 写出截短版，稍等收尾…</string>
     <string name="merge_novel_dialog_done_title">✓ 合集已写出</string>
@@ -4455,4 +4479,18 @@
     <string name="chat_forward_preview_hide">收起预览</string>
     <string name="chat_forward_load_retry">无法加载聊天记录，点击重试</string>
     <string name="chat_forward_interrupted">转发已中断，请重新选择消息</string>
+    <string name="merge_novel_already_running">这个系列正在合并下载</string>
+    <string name="merge_novel_account_changed">账号已切换，已停止合并下载</string>
+    <string name="merge_novel_chapter_unavailable">无法获取第 %1$d 章，合集未更新</string>
+    <string name="merge_novel_no_output">未生成合集</string>
+    <string name="merge_novel_directory_incomplete">系列目录未加载完整，合集未更新</string>
+    <string name="merge_novel_missing_images">有 %1$d 张插图未能获取，合集未更新</string>
+    <string name="merge_novel_empty_output">合集文件为空</string>
+    <string name="merge_novel_publish_failed">未能确认合集已写入</string>
+    <string name="merge_novel_previous_retained">新版已另存，原文件仍保留</string>
+    <string name="merge_novel_already_current">✓ 已是最新版</string>
+    <string name="merge_novel_partial_written">✓ 部分合集已写出</string>
+    <string name="merge_novel_open_file">打开文件</string>
+    <string name="merge_novel_export_again">重新导出</string>
+    <string name="merge_novel_open_failed">无法打开合集文件</string>
 </resources>
